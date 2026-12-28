@@ -21,8 +21,8 @@ Ou sans installation : `python -m minisiem ...`
 ## Utilisation
 
 ```bash
-# Résumé d'un log SSH
-minisiem parse /var/log/auth.log
+# Résumé d'un ou plusieurs logs : le format de chacun est reconnu tout seul
+minisiem parse /var/log/auth.log /var/log/nginx/access.log /var/log/nginx/access.log.2.gz
 
 # Événements en JSON, un par ligne
 minisiem parse --json /var/log/auth.log > evenements.jsonl
@@ -52,15 +52,20 @@ Le code de sortie est 2 si un fichier n'a pas pu être lu ; les autres fichiers 
 | Source | Événements |
 |---|---|
 | Serveur SSH (`auth.log`, `secure`) | connexions refusées, connexions réussies, comptes inexistants |
+| Apache et Nginx (`access.log`, formats *common*, *combined* et *vhost_combined*) | requêtes : méthode, chemin, code de réponse, taille, referer, navigateur |
+
+Les fichiers compressés avec gzip sont lus directement, quelle que soit leur extension.
 
 ## Comment ça marche
 
 - **Un événement normalisé** pour toutes les sources : date en UTC, adresse IP, action, utilisateur. Les règles de détection n'auront pas à connaître le format d'origine.
 - **Le nom d'utilisateur est choisi par l'attaquant.** Il peut contenir des espaces et imiter la fin d'une ligne, par exemple `root from 198.51.100.9 port 22 ssh2`, pour faire accuser une autre adresse. L'adresse retenue est toujours la dernière de la ligne, celle que `sshd` a écrite lui-même.
+- **Le navigateur et l'URL aussi.** Le serveur web échappe les guillemets qu'ils contiennent : un champ se termine au premier guillemet non échappé, et un faux navigateur ne peut pas décaler les champs suivants. Les séquences comme `\x22` sont ensuite décodées, pour que les règles voient ce que le client a vraiment envoyé.
+- **Les requêtes mal formées sont gardées** : une sonde TLS envoyée sur le port 80 ou un scanner maladroit sont justement des indices.
 - **L'année manque dans les logs syslog classiques** (`Dec 28 10:00:00`). On prend la plus récente qui ne place pas la ligne après la date du fichier : lu en janvier, un log de décembre reste dans la bonne année. Les dates ISO 8601 des systèmes récents sont lues telles quelles.
 - **Les lignes regroupées sont comptées en entier** : `message repeated 5 times` vaut cinq tentatives.
 - **Une adresse, une seule forme** : `::ffff:203.0.113.7` devient `203.0.113.7`, sinon un même attaquant compterait pour deux.
-- **Lecture ligne par ligne** : un log de plusieurs Go ne remplit pas la mémoire. Une ligne de plus de 256 Ko n'est pas analysée, et le résumé le signale.
+- **Lecture ligne par ligne** : un log de plusieurs Go ne remplit pas la mémoire. Une ligne de plus de 256 Ko n'est pas analysée, et le résumé le signale. Un fichier compressé incomplet est lu jusqu'à la coupure, puis signalé.
 - Le texte venu des logs est affiché sans ses caractères de contrôle.
 
 ## Tests
@@ -74,7 +79,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 ## Feuille de route
 
 - [x] Lecture des logs SSH
-- [ ] Lecture des logs Apache et Nginx, fichiers `.gz`
+- [x] Lecture des logs Apache et Nginx, fichiers `.gz`
 - [ ] Détection : brute-force SSH et password spraying
 - [ ] Détection web : scans, injections SQL et XSS, outils d'attaque
 - [ ] Règles configurables, gravité, MITRE ATT&CK, corrélation SSH et web

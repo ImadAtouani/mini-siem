@@ -13,17 +13,24 @@ from datetime import datetime
 LOGIN_FAILED = "login_failed"
 LOGIN_SUCCESS = "login_success"
 INVALID_USER = "invalid_user"  # compte inexistant ; un login_failed suit en général pour le même essai
+REQUEST = "request"            # requête web, quel que soit son résultat
 
 
 @dataclass(frozen=True)
 class Event:
     time: datetime      # toujours avec fuseau, en UTC
-    source: str         # "ssh"
+    source: str         # "ssh" ou "web"
     action: str
     ip: str
     user: str = ""
-    method: str = ""    # SSH : password, publickey...
+    method: str = ""    # SSH : password, publickey... ; web : GET, POST...
     count: int = 1      # syslog regroupe les lignes identiques (« message repeated N times »)
+    # Requêtes web seulement
+    path: str = ""      # chemin et paramètres, tels que le client les a envoyés
+    status: int = 0
+    size: int = 0
+    referer: str = ""
+    agent: str = ""
 
     def to_dict(self) -> dict:
         data = asdict(self)

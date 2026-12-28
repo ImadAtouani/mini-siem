@@ -11,11 +11,11 @@ from datetime import datetime, timedelta, timezone
 
 from . import __version__
 from .display import safe
-from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS
+from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST
 from .reader import LogError, ReadStats, read_events
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
-          INVALID_USER: "comptes inexistants"}
+          INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
 TOP = 5
 
 

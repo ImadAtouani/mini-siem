@@ -1,4 +1,5 @@
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -14,6 +15,8 @@ UTC = timezone.utc
 AUTH = (b"Dec 28 10:00:00 srv sshd[1]: Failed password for root from 203.0.113.7 port 1 ssh2\n"
         b"Dec 28 10:00:05 srv CRON[2]: pam_unix(cron:session): session opened for user root\n"
         b"Dec 28 10:00:09 srv sshd[3]: Accepted password for imad from 198.51.100.2 port 5 ssh2\n")
+
+ACCESS = b'203.0.113.7 - - [28/Dec/2026:10:00:00 +0100] "GET / HTTP/1.1" 200 512 "-" "curl/8.0"\n'
 
 
 class FileTestCase(unittest.TestCase):
@@ -68,6 +71,27 @@ class ReaderTest(FileTestCase):
         for date, expected in ((b"Dec 31", 2019), (b"Jan  1", 2019)):
             path = self.write("auth", line.replace(b"Dec 28", date))
             self.assertEqual(self.read(path, year=2019)[0][0].time.year, expected)
+
+    def test_formats_can_be_mixed(self):
+        events, _ = self.read(self.write("tout", AUTH + ACCESS))
+        self.assertEqual([e.source for e in events], ["ssh", "ssh", "web"])
+
+    def test_gzip_is_recognised_by_content(self):
+        for name in ("auth.1.gz", "auth.1"):
+            self.assertEqual(len(self.read(self.write(name, gzip.compress(AUTH)))[0]), 2)
+        self.assertEqual(len(self.read(self.write("pas-compresse.gz", AUTH))[0]), 2)
+
+    def test_damaged_gzip_keeps_what_was_read(self):
+        data = gzip.compress(AUTH)
+        for damaged in (data[:-6], data[:-8] + b"\0" * 8, data[:10] + b"\xff" * 20):
+            events = []
+            with self.assertRaises(reader.LogError):
+                for event in reader.read_events(self.write("auth.gz", damaged), tz=UTC):
+                    events.append(event)
+            self.assertLessEqual(len(events), 2)
+
+    def test_empty_file(self):
+        self.assertEqual(self.read(self.write("vide", b""))[0], [])
 
     def test_missing_file(self):
         with self.assertRaises(reader.LogError):
