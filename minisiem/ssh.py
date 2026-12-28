@@ -4,9 +4,9 @@ Deux formats de date existent :
 - syslog classique, « Dec 28 10:00:00 » : ni année ni fuseau, il faut les déduire ;
 - ISO 8601, « 2026-12-28T10:00:00.123+01:00 » (Debian 12, Ubuntu 24.04 et suivants).
 
-Deux morceaux de la ligne sont choisis par l'attaquant et peuvent imiter « from 9.9.9.9 port 22 ssh2 »
+Trois morceaux de la ligne sont choisis par l'attaquant et peuvent imiter « from 9.9.9.9 port 22 ssh2 »
 pour faire accuser une autre adresse :
-- le nom d'utilisateur, avant la vraie adresse ;
+- la méthode de connexion demandée et le nom d'utilisateur, avant la vraie adresse ;
 - avec une clé, la fin de la ligne (identifiant d'un certificat, qu'il peut signer lui-même), après.
 Voir _split_login pour la façon de retrouver la bonne.
 """
@@ -27,10 +27,12 @@ LINE = re.compile(
     r"|(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})))"
     r" \S+ sshd(?:-session|-auth)?(?:\[\d+\])?: (?P<message>.*)", re.ASCII | re.DOTALL)
 REPEATED = re.compile(r"message repeated (\d{1,6}) times: \[ (.*)\]", re.ASCII | re.DOTALL)
-LOGIN = re.compile(r"(?P<result>Failed|Accepted) (?P<method>\S+) for (?P<invalid>invalid user )?(?P<rest>.*)",
+LOGIN = re.compile(r"(?P<result>Failed|Accepted) (?P<method>.*?) for (?P<invalid>invalid user )?(?P<rest>.*)",
                    re.ASCII | re.DOTALL)
 # « from ADRESSE port N ssh2 », à la fin ou suivi de « : » (clé, certificat, compte Kerberos...)
 ADDRESS = re.compile(r" from (?P<ip>\S+) port \d+(?: ssh2)?(?=: |\Z)", re.ASCII)
+# Méthodes après lesquelles sshd ajoute la clé, le certificat ou le compte Kerberos
+WITH_SUFFIX = ("publickey", "hostbased", "gssapi-with-mic", "gssapi-keyex")
 # Méthodes pour lesquelles sshd n'écrit jamais rien après l'adresse
 WITHOUT_SUFFIX = re.compile(r"password|none|keyboard-interactive(?:/\S*)?", re.ASCII)
 INVALID = re.compile(r"Invalid user (?P<user>.*) from (?P<ip>\S+)(?: port \d+)?", re.ASCII | re.DOTALL)
@@ -55,6 +57,8 @@ def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event
         action = LOGIN_SUCCESS if login["result"] == "Accepted" else LOGIN_FAILED
         method = login["method"]
         user, addresses = _split_login(login["rest"], method, known_user=not login["invalid"])
+        if not addresses:
+            return None  # « Failed to ... for ... » : un autre message de sshd
     elif invalid := INVALID.fullmatch(message):
         action, method, user, addresses = INVALID_USER, "", invalid["user"], [invalid["ip"]]
     else:
@@ -72,14 +76,16 @@ def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event
 def _split_login(text: str, method: str, known_user: bool) -> tuple[str, list[str]]:
     """Sépare « UTILISATEUR from ADRESSE port N ssh2[: suite] » en (utilisateur, adresses possibles).
 
-    Si sshd n'écrit rien après l'adresse, c'est la dernière. Sinon plusieurs découpages sont possibles :
-    si le compte existe, son nom n'a pas été inventé par l'attaquant, donc c'est la première ; s'il
-    n'existe pas, le nom et la suite peuvent être piégés tous les deux, et on ne tranche pas.
+    - Méthode sans suite (mot de passe) : c'est la dernière adresse, en fin de ligne.
+    - Méthode avec suite (clé) et compte existant : c'est la première, car le nom n'est pas inventé.
+      Sauf si la ligne finit par une autre adresse : une vraie suite ne finit jamais ainsi, c'est donc
+      le nom de la méthode qui a été piégé (« publickey for root from 9.9.9.9 port 1 ssh2: x »).
+    - Dans les autres cas (compte inexistant, méthode inconnue), on ne tranche pas.
     """
     found = list(ADDRESS.finditer(text))
     if WITHOUT_SUFFIX.fullmatch(method):
         found = [match for match in found if match.end() == len(text)]
-    elif known_user:
+    elif known_user and method in WITH_SUFFIX and found and found[-1].end() != len(text):
         found = found[:1]
     if not found:
         return text, []

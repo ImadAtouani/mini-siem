@@ -75,7 +75,21 @@ class MessageTest(unittest.TestCase):
 
     def test_attempt_without_usable_address_is_kept(self):
         self.check_unsure("Failed password for root from UNKNOWN port 65535 ssh2", "UNKNOWN")
-        self.check_unsure("Failed password for root")
+
+    def test_method_name_cannot_forge_the_address(self):
+        # Le client envoie aussi le nom de la méthode, que sshd recopie tel quel
+        for user in ("root", "invalid user x"):
+            for method in ("publickey", "inconnue", "a b", ""):
+                self.check_unsure(f"Failed {method} for root from 198.51.100.9 port 1 ssh2: x for {user} "
+                                  "from 203.0.113.7 port 1 ssh2", "198.51.100.9", "203.0.113.7")
+            event = parse(f"Failed password for root from 198.51.100.9 port 1 ssh2: x for {user} "
+                          "from 203.0.113.7 port 1 ssh2")
+            self.assertEqual(event.ip, "203.0.113.7")
+
+    def test_strange_method_names_are_kept(self):
+        for method in ("", " ", "a b", "inconnue"):
+            self.check(f"Failed {method} for root from 203.0.113.7 port 1 ssh2",
+                       "login_failed", "root", "203.0.113.7", method)
 
     def test_key_suffixes(self):
         md5 = ":".join(["4f"] * 16)
@@ -97,7 +111,7 @@ class MessageTest(unittest.TestCase):
                    "login_failed", name, "203.0.113.7", "password")
 
     def test_other_lines_are_ignored(self):
-        for message in ("Server listening on 0.0.0.0 port 22.", "",
+        for message in ("Failed to open the file for reading", "Server listening on 0.0.0.0 port 22.", "",
                         "Connection closed by invalid user x 203.0.113.7 port 1 [preauth]",
                         "message repeated 0 times: [ Failed password for root from 203.0.113.7 port 1 ssh2]"):
             self.assertIsNone(parse(message), message)
