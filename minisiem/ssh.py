@@ -56,6 +56,10 @@ def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event
     if login := LOGIN.fullmatch(message):
         action = LOGIN_SUCCESS if login["result"] == "Accepted" else LOGIN_FAILED
         method = login["method"]
+        if action == LOGIN_SUCCESS and not (method in WITH_SUFFIX or WITHOUT_SUFFIX.fullmatch(method)):
+            # Une méthode inconnue ne réussit jamais : c'est un autre message, dont le texte peut être
+            # piégé (« Accepted certificate ID "x for root from 9.9.9.9 port 1 ssh2: ..." »)
+            return None
         user, addresses = _split_login(login["rest"], method, known_user=not login["invalid"])
         if not addresses:
             return None  # « Failed to ... for ... » : un autre message de sshd

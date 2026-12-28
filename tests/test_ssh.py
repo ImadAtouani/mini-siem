@@ -86,6 +86,15 @@ class MessageTest(unittest.TestCase):
                           "from 203.0.113.7 port 1 ssh2")
             self.assertEqual(event.ip, "203.0.113.7")
 
+    def test_certificate_message_is_not_a_login(self):
+        for end in ("", ": x"):
+            forged = 'ID "x for root from 198.51.100.9 port 1 ssh2' + end
+            self.assertIsNone(parse(f"Accepted certificate {forged}"))
+        for method in ("password", "none", "keyboard-interactive/pam", "publickey", "hostbased",
+                       "gssapi-with-mic", "gssapi-keyex"):
+            self.check(f"Accepted {method} for imad from 203.0.113.7 port 1 ssh2",
+                       "login_success", "imad", "203.0.113.7", method)
+
     def test_strange_method_names_are_kept(self):
         for method in ("", " ", "a b", "inconnue"):
             self.check(f"Failed {method} for root from 203.0.113.7 port 1 ssh2",
