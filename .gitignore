@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+
+# De vrais logs contiennent des adresses IP et des noms d'utilisateurs : jamais dans le dépôt
+*.log
+*.log.*

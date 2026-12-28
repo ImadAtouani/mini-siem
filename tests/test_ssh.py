@@ -1,0 +1,94 @@
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from minisiem.events import normalize_ip
+from minisiem.ssh import parse_ssh
+
+UTC = timezone.utc
+NOW = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
+
+
+def parse(message, reference=NOW, date="Dec 28 10:00:00", program="sshd[812]", tz=UTC):
+    return parse_ssh(f"{date} srv {program}: {message}", reference, tz)
+
+
+class MessageTest(unittest.TestCase):
+    def check(self, message, action, user, ip, method="", count=1):
+        event = parse(message)
+        self.assertIsNotNone(event, message)
+        self.assertEqual((event.source, event.action, event.user, event.ip, event.method, event.count),
+                         ("ssh", action, user, ip, method, count))
+
+    def test_messages(self):
+        self.check("Failed password for root from 203.0.113.7 port 4242 ssh2",
+                   "login_failed", "root", "203.0.113.7", "password")
+        self.check("Failed password for invalid user admin from 203.0.113.7 port 4242 ssh2",
+                   "login_failed", "admin", "203.0.113.7", "password")
+        self.check("Failed none for invalid user  from 203.0.113.7 port 4242 ssh2",
+                   "login_failed", "", "203.0.113.7", "none")
+        self.check("Accepted publickey for imad from 2001:db8::1 port 4242 ssh2: ED25519 SHA256:abc",
+                   "login_success", "imad", "2001:db8::1", "publickey")
+        self.check("Invalid user test from 203.0.113.7 port 4242", "invalid_user", "test", "203.0.113.7")
+        self.check("Invalid user test from 203.0.113.7", "invalid_user", "test", "203.0.113.7")
+
+    def test_repeated_message_counts_every_attempt(self):
+        self.check("message repeated 5 times: [ Failed password for root from 203.0.113.7 port 22 ssh2]",
+                   "login_failed", "root", "203.0.113.7", "password", count=5)
+
+    def test_user_name_cannot_forge_the_address(self):
+        # L'attaquant (203.0.113.7) choisit un nom qui imite la fin de la ligne pour accuser 198.51.100.9
+        for name in ("root from 198.51.100.9 port 22 ssh2", "root from 198.51.100.9 port 22 ssh2: x"):
+            self.check(f"Failed password for invalid user {name} from 203.0.113.7 port 4242 ssh2",
+                       "login_failed", name, "203.0.113.7", "password")
+            self.check(f"Invalid user {name} from 203.0.113.7 port 4242",
+                       "invalid_user", name, "203.0.113.7")
+
+    def test_other_lines_are_ignored(self):
+        for message in ("Server listening on 0.0.0.0 port 22.", "",
+                        "Connection closed by invalid user x 203.0.113.7 port 1 [preauth]",
+                        "Failed password for root from UNKNOWN port 65535 ssh2",
+                        "message repeated 0 times: [ Failed password for root from 203.0.113.7 port 1 ssh2]"):
+            self.assertIsNone(parse(message), message)
+        self.assertIsNone(parse("Accepted password for root from 203.0.113.7 port 1 ssh2", program="cron[1]"))
+        self.assertIsNone(parse_ssh("n'importe quoi", NOW))
+
+    def test_recent_openssh_program_name(self):
+        self.assertIsNotNone(parse("Failed password for root from 203.0.113.7 port 1 ssh2",
+                                   program="sshd-session[99]"))
+
+
+class DateTest(unittest.TestCase):
+    def time(self, date, reference=NOW, tz=UTC):
+        event = parse("Failed password for root from 203.0.113.7 port 1 ssh2", reference, date, tz=tz)
+        return event and event.time
+
+    def test_iso(self):
+        expected = datetime(2026, 12, 28, 9, 0, 0, 123400, tzinfo=UTC)
+        self.assertEqual(self.time("2026-12-28T10:00:00.1234+01:00"), expected)
+        self.assertEqual(self.time("2026-12-28T09:00:00.123400Z"), expected)
+        self.assertIsNone(self.time("2026-13-28T09:00:00Z"))
+
+    def test_year_is_deduced(self):
+        january = datetime(2027, 1, 2, tzinfo=UTC)
+        self.assertEqual(self.time("Dec 31 23:59:59", january).year, 2026)
+        self.assertEqual(self.time("Jan  1 00:00:01", january).year, 2027)
+
+    def test_leap_day_and_invalid_dates(self):
+        self.assertEqual(self.time("Feb 29 10:00:00"), datetime(2024, 2, 29, 10, tzinfo=UTC))
+        for date in ("Feb 30 10:00:00", "Xyz 10 10:00:00", "Dec 10 25:00:00"):
+            self.assertIsNone(self.time(date), date)
+
+    def test_server_time_zone(self):
+        self.assertEqual(self.time("Dec 28 10:00:00", tz=timezone(timedelta(hours=1))),
+                         datetime(2026, 12, 28, 9, tzinfo=UTC))
+
+
+class NormalizeIpTest(unittest.TestCase):
+    def test_one_form_per_address(self):
+        self.assertEqual(normalize_ip("::ffff:203.0.113.7"), "203.0.113.7")
+        self.assertEqual(normalize_ip("2001:DB8:0:0::1"), "2001:db8::1")
+        self.assertIsNone(normalize_ip("exemple.fr"))
+
+
+if __name__ == "__main__":
+    unittest.main()
