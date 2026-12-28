@@ -48,6 +48,13 @@ class ReaderTest(FileTestCase):
         events, _ = self.read(self.write("auth", AUTH.replace(b"\n", b"\r\n").rstrip()))
         self.assertEqual(len(events), 2)
 
+    def test_ambiguous_line_is_counted(self):
+        line = (b"Dec 28 10:00:00 srv sshd[1]: Failed publickey for invalid user x from 203.0.113.7 port 1 "
+                b"ssh2: RSA-CERT SHA256:a ID y from 198.51.100.9 port 1 ssh2: RSA SHA256:b (serial 0) "
+                b"CA RSA SHA256:c\n")
+        events, stats = self.read(self.write("auth", line + AUTH))
+        self.assertEqual((len(events), stats.ambiguous), (2, 1))
+
     def test_only_newline_separates_lines(self):
         # Retour chariot, U+2028... dans un nom : pas de fausse ligne « Accepted »
         for separator in ("\r", "\x0b", "\x85", "\u2028"):

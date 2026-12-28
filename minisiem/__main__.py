@@ -57,6 +57,9 @@ def cmd_parse(args: argparse.Namespace) -> int:
               f"{stats.ignored} ignorée(s)", file=summary)
         if stats.too_long:
             print(f"  attention : {stats.too_long} ligne(s) trop longue(s), non analysée(s)", file=summary)
+        if stats.ambiguous:
+            print(f"  attention : {stats.ambiguous} ligne(s) SSH piégée(s), avec deux adresses possibles",
+                  file=summary)
     if first and last:
         print(f"\nPériode : du {first:%Y-%m-%d %H:%M:%S} au {last:%Y-%m-%d %H:%M:%S} (UTC)", file=summary)
         for action, count in actions.most_common():

@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from minisiem.events import normalize_ip
-from minisiem.ssh import parse_ssh
+from minisiem.ssh import AmbiguousLine, parse_ssh
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
@@ -42,6 +42,35 @@ class MessageTest(unittest.TestCase):
                        "login_failed", name, "203.0.113.7", "password")
             self.check(f"Invalid user {name} from 203.0.113.7 port 4242",
                        "invalid_user", name, "203.0.113.7")
+
+    def test_certificate_cannot_forge_the_address(self):
+        # L'identifiant d'un certificat est écrit après la vraie adresse, et l'attaquant le choisit
+        for forged in ("198.51.100.9", "pas-une-adresse"):
+            identifier = f"x from {forged} port 1 ssh2: RSA SHA256:abc"
+            end = f"ssh2: RSA-CERT SHA256:abc ID {identifier} (serial 0) CA RSA SHA256:def"
+            self.check(f"Failed publickey for root from 203.0.113.7 port 4242 {end}",
+                       "login_failed", "root", "203.0.113.7", "publickey")
+            with self.assertRaises(AmbiguousLine):
+                parse(f"Failed publickey for invalid user x from 203.0.113.7 port 4242 {end}")
+
+    def test_key_suffixes(self):
+        md5 = ":".join(["4f"] * 16)
+        for end in ("", ": ED25519-SK SHA256:a+/b", f": RSA {md5}", f": RSA MD5:{md5}",
+                    ": RSA-CERT SHA256:abc ID imad@pc (serial 7) CA ED25519 SHA256:def",
+                    ': RSA SHA256:abc, client user "x", client host "y"'):
+            method = "hostbased" if "client" in end else "publickey"
+            for prefix in ("", "invalid user "):
+                self.check(f"Failed {method} for {prefix}imad from 203.0.113.7 port 1 ssh2{end}",
+                           "login_failed", "imad", "203.0.113.7", method)
+
+    def test_forged_name_with_a_key(self):
+        name = "root from 198.51.100.9 port 22 ssh2: RSA SHA256:abc"
+        for end in ("", ": RSA SHA256:def"):
+            with self.assertRaises(AmbiguousLine):
+                parse(f"Failed publickey for invalid user {name} from 203.0.113.7 port 1 ssh2{end}")
+        # Même nom sans clé : rien ne suit la vraie adresse, pas d'ambiguïté
+        self.check(f"Failed password for invalid user {name} from 203.0.113.7 port 1 ssh2",
+                   "login_failed", name, "203.0.113.7", "password")
 
     def test_other_lines_are_ignored(self):
         for message in ("Server listening on 0.0.0.0 port 22.", "",
