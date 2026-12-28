@@ -21,10 +21,11 @@ class Event:
     time: datetime      # toujours avec fuseau, en UTC
     source: str         # "ssh" ou "web"
     action: str
-    ip: str
+    ip: str             # vide si l'adresse n'est pas sûre : voir candidates
     user: str = ""
     method: str = ""    # SSH : password, publickey... ; web : GET, POST...
     count: int = 1      # syslog regroupe les lignes identiques (« message repeated N times »)
+    candidates: tuple[str, ...] = ()  # adresses possibles d'une ligne piégée, dont une seule est vraie
     # Requêtes web seulement
     path: str = ""      # chemin et paramètres, tels que le client les a envoyés
     status: int = 0

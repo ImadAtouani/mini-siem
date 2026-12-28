@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from .events import Event
-from .ssh import AmbiguousLine, parse_ssh
+from .ssh import parse_ssh
 from .web import parse_web
 
 GZIP_MAGIC = b"\x1f\x8b"
@@ -28,7 +28,7 @@ class ReadStats:
     lines: int = 0
     events: int = 0
     too_long: int = 0
-    ambiguous: int = 0  # lignes SSH piégées : adresse impossible à établir
+    unattributed: int = 0  # événements gardés, mais sans adresse sûre
 
     @property
     def ignored(self) -> int:
@@ -50,13 +50,10 @@ def read_events(path: str | Path, stats: ReadStats | None = None, year: int | No
             for line in _lines(file, stats):
                 # Une ligne ne peut correspondre qu'à un seul format : SSH commence par une date,
                 # le web par une adresse. Pas besoin de demander le type du fichier.
-                try:
-                    event = parse_ssh(line, reference, tz) or parse_web(line)
-                except AmbiguousLine:
-                    stats.ambiguous += 1
-                    continue
+                event = parse_ssh(line, reference, tz) or parse_web(line)
                 if event:
                     stats.events += 1
+                    stats.unattributed += not event.ip
                     yield event
     except (EOFError, zlib.error, gzip.BadGzipFile) as exc:  # avant OSError, dont BadGzipFile hérite
         raise LogError(f"{path} : fichier compressé abîmé ou incomplet, lu jusqu'à la ligne "

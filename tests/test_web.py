@@ -15,7 +15,8 @@ class WebTest(unittest.TestCase):
         event = parse_web(line("get /a?b=c d HTTP/1.1", user="imad", referer="https://exemple.fr/"))
         self.assertEqual(event.to_dict(), {
             "time": "2026-12-28T09:00:00+00:00", "source": "web", "action": "request", "ip": "203.0.113.7",
-            "user": "imad", "method": "GET", "count": 1, "path": "/a?b=c d", "status": 200, "size": 512,
+            "user": "imad", "method": "GET", "count": 1, "candidates": (),
+            "path": "/a?b=c d", "status": 200, "size": 512,
             "referer": "https://exemple.fr/", "agent": "Mozilla/5.0"})
 
     def test_common_format_and_empty_size(self):

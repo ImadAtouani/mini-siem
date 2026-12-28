@@ -29,17 +29,11 @@ LINE = re.compile(
 REPEATED = re.compile(r"message repeated (\d{1,6}) times: \[ (.*)\]", re.ASCII | re.DOTALL)
 LOGIN = re.compile(r"(?P<result>Failed|Accepted) (?P<method>\S+) for (?P<invalid>invalid user )?(?P<rest>.*)",
                    re.ASCII | re.DOTALL)
-PLAIN_END = re.compile(r"(?P<user>.*) from (?P<ip>\S+) port \d+(?: ssh2)?", re.ASCII | re.DOTALL)
-# Suite ajoutée quand une clé est présentée : « ssh2: ED25519 SHA256:... », puis éventuellement un certificat
-KEY_END = re.compile(r" from (?P<ip>\S+) port \d+ ssh2: [A-Z0-9-]+ "
-                     r"(?:SHA256:[A-Za-z0-9+/=]+|(?:MD5:)?[0-9a-f]{2}(?::[0-9a-f]{2}){15})(?=[ ,]|\Z)",
-                     re.ASCII)
-KEY_METHODS = ("publickey", "hostbased")
+# « from ADRESSE port N ssh2 », à la fin ou suivi de « : » (clé, certificat, compte Kerberos...)
+ADDRESS = re.compile(r" from (?P<ip>\S+) port \d+(?: ssh2)?(?=: |\Z)", re.ASCII)
+# Méthodes pour lesquelles sshd n'écrit jamais rien après l'adresse
+WITHOUT_SUFFIX = re.compile(r"password|none|keyboard-interactive(?:/\S*)?", re.ASCII)
 INVALID = re.compile(r"Invalid user (?P<user>.*) from (?P<ip>\S+)(?: port \d+)?", re.ASCII | re.DOTALL)
-
-
-class AmbiguousLine(ValueError):
-    """Ligne où deux adresses différentes sont possibles : l'une des deux est un faux."""
 
 
 def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event | None:
@@ -47,7 +41,8 @@ def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event
 
     `reference` : date (avec fuseau) à laquelle le log était déjà écrit, pour déduire l'année.
     `tz` : fuseau du serveur pour les dates sans fuseau (par défaut, celui de cette machine).
-    Lève AmbiguousLine s'il est impossible de savoir quelle adresse est la vraie.
+    Si l'adresse n'est pas sûre, l'événement est gardé avec une adresse vide : l'écarter permettrait
+    à un attaquant de rendre ses tentatives invisibles en piégeant leurs lignes.
     """
     match = LINE.fullmatch(line)
     if not match:
@@ -59,32 +54,36 @@ def parse_ssh(line: str, reference: datetime, tz: tzinfo | None = None) -> Event
     if login := LOGIN.fullmatch(message):
         action = LOGIN_SUCCESS if login["result"] == "Accepted" else LOGIN_FAILED
         method = login["method"]
-        user, address = _split_login(login["rest"], method, known_user=not login["invalid"])
+        user, addresses = _split_login(login["rest"], method, known_user=not login["invalid"])
     elif invalid := INVALID.fullmatch(message):
-        action, method, user, address = INVALID_USER, "", invalid["user"], invalid["ip"]
+        action, method, user, addresses = INVALID_USER, "", invalid["user"], [invalid["ip"]]
     else:
         return None
-    ip = normalize_ip(address)
+    # Formes uniques, sans doublon, dans l'ordre ; un texte qui n'est pas une adresse est gardé tel quel
+    addresses = list(dict.fromkeys(normalize_ip(address) or address for address in addresses))
+    ip = normalize_ip(addresses[0]) if len(addresses) == 1 else None
     time = _iso_time(match["iso"]) if match["iso"] else _syslog_time(match, reference, tz)
-    if ip is None or time is None or count < 1:
+    if time is None or count < 1:
         return None
-    return Event(time, "ssh", action, ip, user=user, method=method, count=count)
+    return Event(time, "ssh", action, ip or "", user=user, method=method, count=count,
+                 candidates=() if ip else tuple(addresses))
 
 
-def _split_login(text: str, method: str, known_user: bool) -> tuple[str, str]:
-    """Sépare « UTILISATEUR from ADRESSE port N ssh2[: clé...] » en (utilisateur, adresse).
+def _split_login(text: str, method: str, known_user: bool) -> tuple[str, list[str]]:
+    """Sépare « UTILISATEUR from ADRESSE port N ssh2[: suite] » en (utilisateur, adresses possibles).
 
-    Sans clé, rien ne suit l'adresse : c'est la dernière. Avec une clé, plusieurs découpages sont
-    possibles. Si le compte existe, son nom n'a pas été inventé par l'attaquant : c'est la première.
-    Si le compte n'existe pas, le nom et la fin peuvent être piégés tous les deux : on ne tranche pas.
+    Si sshd n'écrit rien après l'adresse, c'est la dernière. Sinon plusieurs découpages sont possibles :
+    si le compte existe, son nom n'a pas été inventé par l'attaquant, donc c'est la première ; s'il
+    n'existe pas, le nom et la suite peuvent être piégés tous les deux, et on ne tranche pas.
     """
-    plain = PLAIN_END.fullmatch(text)
-    found = [(plain["user"], plain["ip"])] if plain else []
-    if method in KEY_METHODS:
-        found = [(text[:m.start()], m["ip"]) for m in KEY_END.finditer(text)] + found
-        if not known_user and len({normalize_ip(ip) for _, ip in found}) > 1:
-            raise AmbiguousLine(text)
-    return found[0] if found else ("", "")
+    found = list(ADDRESS.finditer(text))
+    if WITHOUT_SUFFIX.fullmatch(method):
+        found = [match for match in found if match.end() == len(text)]
+    elif known_user:
+        found = found[:1]
+    if not found:
+        return text, []
+    return text[:found[0].start()], [match["ip"] for match in found]
 
 
 def _iso_time(text: str) -> datetime | None:

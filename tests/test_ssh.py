@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from minisiem.events import normalize_ip
-from minisiem.ssh import AmbiguousLine, parse_ssh
+from minisiem.ssh import parse_ssh
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=UTC)
@@ -18,6 +18,10 @@ class MessageTest(unittest.TestCase):
         self.assertIsNotNone(event, message)
         self.assertEqual((event.source, event.action, event.user, event.ip, event.method, event.count),
                          ("ssh", action, user, ip, method, count))
+
+    def check_unsure(self, message, *candidates):
+        event = parse(message)
+        self.assertEqual((event.action, event.ip, event.candidates), ("login_failed", "", candidates))
 
     def test_messages(self):
         self.check("Failed password for root from 203.0.113.7 port 4242 ssh2",
@@ -50,8 +54,28 @@ class MessageTest(unittest.TestCase):
             end = f"ssh2: RSA-CERT SHA256:abc ID {identifier} (serial 0) CA RSA SHA256:def"
             self.check(f"Failed publickey for root from 203.0.113.7 port 4242 {end}",
                        "login_failed", "root", "203.0.113.7", "publickey")
-            with self.assertRaises(AmbiguousLine):
-                parse(f"Failed publickey for invalid user x from 203.0.113.7 port 4242 {end}")
+            self.check_unsure(f"Failed publickey for invalid user x from 203.0.113.7 port 4242 {end}",
+                              "203.0.113.7", forged)
+
+    def test_old_certificate_format(self):
+        end = "ssh2: RSA-CERT ID x from 198.51.100.9 port 1 ssh2: y (serial 0) CA RSA SHA256:def"
+        self.check(f"Failed publickey for root from 203.0.113.7 port 1 {end}",
+                   "login_failed", "root", "203.0.113.7", "publickey")
+        self.check_unsure(f"Failed publickey for invalid user x from 203.0.113.7 port 1 {end}",
+                          "203.0.113.7", "198.51.100.9")
+
+    def test_kerberos(self):
+        self.check("Accepted gssapi-with-mic for imad from 203.0.113.7 port 1 ssh2: imad@EXEMPLE.FR",
+                   "login_success", "imad", "203.0.113.7", "gssapi-with-mic")
+
+    def test_same_address_twice_is_not_ambiguous(self):
+        self.check("Failed publickey for invalid user x from 203.0.113.7 port 9 ssh2: RSA-CERT ID "
+                   "y from ::ffff:203.0.113.7 port 1 ssh2: z",
+                   "login_failed", "x", "203.0.113.7", "publickey")
+
+    def test_attempt_without_usable_address_is_kept(self):
+        self.check_unsure("Failed password for root from UNKNOWN port 65535 ssh2", "UNKNOWN")
+        self.check_unsure("Failed password for root")
 
     def test_key_suffixes(self):
         md5 = ":".join(["4f"] * 16)
@@ -66,8 +90,8 @@ class MessageTest(unittest.TestCase):
     def test_forged_name_with_a_key(self):
         name = "root from 198.51.100.9 port 22 ssh2: RSA SHA256:abc"
         for end in ("", ": RSA SHA256:def"):
-            with self.assertRaises(AmbiguousLine):
-                parse(f"Failed publickey for invalid user {name} from 203.0.113.7 port 1 ssh2{end}")
+            self.check_unsure(f"Failed publickey for invalid user {name} from 203.0.113.7 port 1 ssh2{end}",
+                              "198.51.100.9", "203.0.113.7")
         # Même nom sans clé : rien ne suit la vraie adresse, pas d'ambiguïté
         self.check(f"Failed password for invalid user {name} from 203.0.113.7 port 1 ssh2",
                    "login_failed", name, "203.0.113.7", "password")
@@ -75,7 +99,6 @@ class MessageTest(unittest.TestCase):
     def test_other_lines_are_ignored(self):
         for message in ("Server listening on 0.0.0.0 port 22.", "",
                         "Connection closed by invalid user x 203.0.113.7 port 1 [preauth]",
-                        "Failed password for root from UNKNOWN port 65535 ssh2",
                         "message repeated 0 times: [ Failed password for root from 203.0.113.7 port 1 ssh2]"):
             self.assertIsNone(parse(message), message)
         self.assertIsNone(parse("Accepted password for root from 203.0.113.7 port 1 ssh2", program="cron[1]"))
