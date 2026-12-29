@@ -64,7 +64,7 @@ Une alerte s'ouvre quand une même source, **en 10 minutes**, accumule 10 échec
 | Password spraying | un ou deux mots de passe courants essayés sur beaucoup de comptes, pour ne bloquer aucun d'eux (3 essais par compte au plus, en moyenne) |
 | Recherche de comptes | beaucoup de noms inexistants, sans essayer de mot de passe |
 
-Elle devient **critique** si cette source réussit ensuite à se connecter. Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
+Elle devient **critique** si cette source réussit à se connecter pendant l'attaque. Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
 
 ### Options
 

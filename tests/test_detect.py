@@ -57,6 +57,17 @@ class BruteForceTest(unittest.TestCase):
         for other in (ssh(20, "login_success", ip="198.51.100.2"), ssh(9 + 601, "login_success")):
             self.assertEqual(dt.detect([*attack, other])[0].severity, "high")
 
+    def test_success_before_the_threshold(self):
+        # Mot de passe trouvé au 6e essai, puis l'attaque continue
+        success = ssh(5.5, "login_success")
+        incident, = dt.detect([*(ssh(i) for i in range(5)), success, *(ssh(i) for i in range(6, 11))])
+        self.assertEqual((incident.severity, incident.compromised), ("critical", ["root"]))
+        # Trois erreurs puis une connexion : un utilisateur ordinaire
+        self.assertEqual(dt.detect([*(ssh(i) for i in range(3)), success]), [])
+        # Connexion trop ancienne pour être liée à l'attaque
+        old = [ssh(0), ssh(1, "login_success"), ssh(500), *(ssh(1000 + i) for i in range(10))]
+        self.assertEqual(dt.detect(old)[0].severity, "high")
+
     def test_ipv6_attacker_changing_address(self):
         incident, = dt.detect(ssh(i, ip=f"2001:db8:0:1::{i:x}") for i in range(10))
         self.assertEqual(incident.source, "2001:db8:0:1::/64")

@@ -79,6 +79,7 @@ class Incident:
 class _Source:
     last: datetime
     recent: deque[tuple[datetime, str, int]] = field(default_factory=deque)   # (date, compte, échecs)
+    successes: dict[str, datetime] = field(default_factory=dict)  # compte -> connexion, avant l'incident
     incident: Incident | None = None
 
 
@@ -109,9 +110,11 @@ class LoginDetector:
             self._attempt(key, event.time, user, 0)
         elif event.action == LOGIN_SUCCESS and key:
             source = self._sources.get(key)
-            if source and source.incident and self._near(source, event.time) \
-                    and user not in source.incident.compromised:
-                source.incident.compromised.append(user)
+            if source and self._near(source, event.time):
+                if source.incident is None:  # l'attaquant peut trouver avant le seuil, puis continuer
+                    source.successes[user] = event.time
+                elif user not in source.incident.compromised:
+                    source.incident.compromised.append(user)
 
     def _attempt(self, key: str, time: datetime, user: str, failures: int) -> None:
         source = self._sources.get(key)
@@ -133,7 +136,10 @@ class LoginDetector:
             source.incident = Incident(key, time, time)
             for attempt in recent:
                 source.incident.add(*attempt)
+            source.incident.compromised = [name for name, success in source.successes.items()
+                                           if success >= time - self.window]
             recent.clear()
+            source.successes.clear()
             self.incidents.append(source.incident)
 
     def _near(self, source: _Source, time: datetime) -> bool:
