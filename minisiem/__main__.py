@@ -12,14 +12,24 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
 from . import __version__
-from .detect import BRUTE_FORCE, CRITICAL, HIGH, MAX_ACCOUNTS, Incident, detect
+from .detect import (
+    ACCOUNT_ENUMERATION,
+    BRUTE_FORCE,
+    CRITICAL,
+    HIGH,
+    MAX_ACCOUNTS,
+    PASSWORD_SPRAYING,
+    Incident,
+    detect,
+)
 from .display import safe
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
 from .reader import LogError, ReadStats, read_events
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
           INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
-RULES = {BRUTE_FORCE: "Brute-force SSH"}
+RULES = {BRUTE_FORCE: "Brute-force SSH", PASSWORD_SPRAYING: "Password spraying SSH",
+         ACCOUNT_ENUMERATION: "Recherche de comptes SSH"}
 SEVERITIES = {HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
 TOP = 5
 

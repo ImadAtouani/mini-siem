@@ -1,11 +1,11 @@
 """Détection des attaques sur les connexions SSH.
 
 Les événements sont traités un par un, dans l'ordre des dates. Pour chaque source, on garde les échecs
-récents. Quand ils atteignent le seuil, un incident s'ouvre ; il dure tant que la source continue,
-puis se ferme après une fenêtre sans activité. Une attaque de trois heures donne ainsi une seule
-alerte, et non des centaines.
+récents. Un incident s'ouvre s'il y en a trop, ou s'ils visent trop de comptes différents ;
+il dure tant que la source continue, puis se ferme après une fenêtre sans activité. Une attaque de
+trois heures donne ainsi une seule alerte, et non des centaines.
 
-Mémoire : avant l'incident, une source ne garde pas plus d'échecs que le seuil ; après, seulement des
+Mémoire : avant l'incident, une source ne garde pas plus d'entrées que les seuils ; après, seulement des
 totaux. Les sources inactives sont oubliées. Un attaquant ne peut donc pas saturer l'outil.
 """
 
@@ -17,9 +17,13 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .events import LOGIN_FAILED, LOGIN_SUCCESS, Event
+from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, Event
 
-BRUTE_FORCE = "brute_force"
+BRUTE_FORCE = "brute_force"                  # beaucoup d'essais par compte
+PASSWORD_SPRAYING = "password_spraying"      # quelques essais sur beaucoup de comptes
+ACCOUNT_ENUMERATION = "account_enumeration"  # beaucoup de comptes, sans essayer de mot de passe
+SPRAYING_ACCOUNTS = 5   # comptes différents dans la fenêtre
+SPRAYING_AVERAGE = 3    # essais par compte, en moyenne ; au-delà, c'est du brute-force
 HIGH, CRITICAL = "high", "critical"
 
 # Échecs qui ne sont pas des essais de mot de passe. Un client SSH ordinaire présente toutes ses clés
@@ -42,6 +46,14 @@ class Incident:
 
     @property
     def rule(self) -> str:
+        """Nom de l'attaque, d'après l'ensemble de l'incident. Le choix du nom ne change pas la détection :
+        mélanger les deux techniques ne permet pas d'y échapper."""
+        if not self.failures:
+            return ACCOUNT_ENUMERATION
+        accounts = len(self.accounts)
+        if accounts >= MAX_ACCOUNTS or (accounts >= SPRAYING_ACCOUNTS
+                                        and self.failures <= SPRAYING_AVERAGE * accounts):
+            return PASSWORD_SPRAYING
         return BRUTE_FORCE
 
     @property
@@ -73,8 +85,10 @@ class _Source:
 class LoginDetector:
     """`process` pour chaque événement ; `incidents` contient tout ce qui a été trouvé jusque-là."""
 
-    def __init__(self, failures: int = 10, window: timedelta = timedelta(minutes=10)) -> None:
+    def __init__(self, failures: int = 10, accounts: int = SPRAYING_ACCOUNTS,
+                 window: timedelta = timedelta(minutes=10)) -> None:
         self.failures = failures
+        self.accounts = accounts
         self.window = window
         self.incidents: list[Incident] = []
         self._sources: dict[str, _Source] = {}
@@ -90,6 +104,9 @@ class LoginDetector:
         user = event.user[:MAX_NAME]
         if event.action == LOGIN_FAILED and event.method not in NOT_GUESSES:
             self._attempt(key, event.time, user, event.count)
+        elif event.action == INVALID_USER:
+            # Un login_failed suit en général pour le même essai : seul le nom du compte compte ici
+            self._attempt(key, event.time, user, 0)
         elif event.action == LOGIN_SUCCESS and key:
             source = self._sources.get(key)
             if source and source.incident and self._near(source, event.time) \
@@ -105,10 +122,14 @@ class LoginDetector:
             source.incident.add(time, user, failures)
             return
         recent = source.recent
+        if not failures:  # un nom répété sans essai ne garde qu'une entrée, la plus récente
+            for old in [entry for entry in recent if entry[1:] == (user, 0)]:
+                recent.remove(old)
         recent.append((time, user, failures))
         while recent[0][0] < time - self.window:
             recent.popleft()
-        if sum(count for _, _, count in recent) >= self.failures:
+        if (sum(count for _, _, count in recent) >= self.failures
+                or len({name for _, name, _ in recent}) >= self.accounts):
             source.incident = Incident(key, time, time)
             for attempt in recent:
                 source.incident.add(*attempt)

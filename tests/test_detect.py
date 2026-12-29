@@ -75,11 +75,52 @@ class BruteForceTest(unittest.TestCase):
         self.assertEqual(dt.detect(ssh(-i * 3600) for i in range(50)), [])
 
 
+class SprayingTest(unittest.TestCase):
+    def test_threshold(self):
+        self.assertEqual(dt.detect(ssh(i, user=f"u{i}") for i in range(4)), [])
+        incident, = dt.detect(ssh(i, user=f"u{i}") for i in range(5))
+        self.assertEqual((incident.rule, incident.failures, len(incident.accounts)),
+                         ("password_spraying", 5, 5))
+
+    def test_window(self):
+        self.assertEqual(dt.detect(ssh(i * 151, user=f"u{i}") for i in range(20)), [])
+
+    def test_name_depends_on_attempts_per_account(self):
+        for tries, rule in ((3, "password_spraying"), (4, "brute_force")):
+            incident, = dt.detect(ssh(i, user=f"u{i % 6}") for i in range(6 * tries))
+            self.assertEqual(incident.rule, rule)
+
+    def test_few_accounts_with_many_attempts_is_brute_force(self):
+        incident, = dt.detect(ssh(i, user=f"u{i % 4}") for i in range(12))  # 3 essais sur chacun
+        self.assertEqual(incident.rule, "brute_force")
+
+    def test_invalid_user_line_does_not_count_twice(self):
+        events = [event for i in range(5) for event in
+                  (ssh(i, "invalid_user", user=f"u{i}", method=""), ssh(i, user=f"u{i}"))]
+        incident, = dt.detect(events)
+        self.assertEqual((incident.rule, incident.failures), ("password_spraying", 5))
+
+    def test_enumeration_without_password(self):
+        incident, = dt.detect(ssh(i, "invalid_user", user=f"u{i}", method="") for i in range(8))
+        self.assertEqual((incident.rule, incident.failures, len(incident.accounts)),
+                         ("account_enumeration", 0, 8))
+
+    def test_success_is_critical(self):
+        incident, = dt.detect([*(ssh(i, user=f"u{i}") for i in range(6)), ssh(9, "login_success", user="u7")])
+        self.assertEqual((incident.severity, incident.compromised), ("critical", ["u7"]))
+
+
 class MemoryTest(unittest.TestCase):
     def test_invented_accounts_are_limited(self):
         incident, = dt.detect(ssh(0, user=f"{i}" + "x" * 10_000) for i in range(3000))
         self.assertEqual((incident.failures, len(incident.accounts)), (3000, dt.MAX_ACCOUNTS))
         self.assertLessEqual(max(map(len, incident.accounts)), dt.MAX_NAME)
+
+    def test_repeated_name_without_password_keeps_one_entry(self):
+        detector = dt.LoginDetector()
+        for _ in range(1000):
+            detector.process(ssh(0, "invalid_user", user="x", method=""))
+        self.assertEqual(len(detector._sources[ATTACKER].recent), 1)
 
     def test_inactive_sources_are_forgotten(self):
         detector = dt.LoginDetector()

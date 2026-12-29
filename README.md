@@ -56,7 +56,15 @@ minisiem detect /var/log/auth.log.1 /var/log/auth.log
 1 alerte(s)
 ```
 
-Une alerte s'ouvre quand une même source accumule **10 échecs en 10 minutes**. Elle devient **critique** si cette source réussit ensuite à se connecter. Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
+Une alerte s'ouvre quand une même source, **en 10 minutes**, accumule 10 échecs **ou** vise 5 comptes différents. Son nom dépend de la technique :
+
+| Alerte | Technique |
+|---|---|
+| Brute-force | beaucoup de mots de passe essayés sur peu de comptes |
+| Password spraying | un ou deux mots de passe courants essayés sur beaucoup de comptes, pour ne bloquer aucun d'eux (3 essais par compte au plus, en moyenne) |
+| Recherche de comptes | beaucoup de noms inexistants, sans essayer de mot de passe |
+
+Elle devient **critique** si cette source réussit ensuite à se connecter. Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
 
 ### Options
 
@@ -88,7 +96,7 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - **Une adresse, une seule forme** : `::ffff:203.0.113.7` devient `203.0.113.7`, sinon un même attaquant compterait pour deux.
 - **Lecture ligne par ligne** : un log de plusieurs Go ne remplit pas la mémoire. Une ligne de plus de 256 Ko n'est pas analysée, et le résumé le signale. Un fichier compressé incomplet est lu jusqu'à la coupure, puis signalé.
 - **Une attaque, une alerte.** Un incident dure tant que la source continue, et se ferme après 10 minutes de calme : une attaque de trois heures ne donne pas des centaines d'alertes.
-- **Seuls les essais de mot de passe comptent.** Un client SSH ordinaire présente toutes ses clés avant de demander un mot de passe : compter ces refus accuserait des utilisateurs normaux. Les comptes inexistants ne sont pas comptés deux fois.
+- **Seuls les essais de mot de passe comptent.** Un client SSH ordinaire présente toutes ses clés avant de demander un mot de passe : compter ces refus accuserait des utilisateurs normaux. Pour un compte inexistant, `sshd` écrit deux lignes par essai : une seule est comptée.
 - **En IPv6, on compte par réseau /64.** Un simple abonné en reçoit un entier : changer d'adresse à chaque essai ne suffit pas à rester sous le seuil.
 - **Les lignes piégées comptent aussi**, regroupées sous une adresse inconnue.
 - **L'attaquant ne peut pas saturer l'outil** : les échecs gardés par source, les noms de comptes retenus et les sources suivies sont limités.
@@ -96,7 +104,7 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 
 ## Limites
 
-- Une attaque très lente (moins de 10 essais en 10 minutes) ou répartie sur beaucoup d'adresses passe sous le seuil.
+- Une attaque très lente (moins de 10 essais et de 5 comptes en 10 minutes) ou répartie sur beaucoup d'adresses passe sous le seuil.
 - Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble.
 
 ## Tests
@@ -112,7 +120,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Lecture des logs SSH
 - [x] Lecture des logs Apache et Nginx, fichiers `.gz`
 - [x] Détection du brute-force SSH
-- [ ] Détection du password spraying
+- [x] Détection du password spraying
 - [ ] Détection web : scans, injections SQL et XSS, outils d'attaque
 - [ ] Règles configurables, gravité, MITRE ATT&CK, corrélation SSH et web
 - [ ] Alertes en base SQLite, export, suivi en temps réel
