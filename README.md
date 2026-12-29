@@ -28,6 +28,8 @@ minisiem parse /var/log/auth.log /var/log/nginx/access.log /var/log/nginx/access
 minisiem parse --json /var/log/auth.log > evenements.jsonl
 ```
 
+Exemple de résumé :
+
 ```
 /var/log/auth.log : 3 ligne(s), 2 événement(s), 1 ignorée(s)
 
@@ -39,9 +41,28 @@ Adresses les plus actives :
         1  198.51.100.2
 ```
 
+### Chercher des attaques
+
+```bash
+minisiem detect /var/log/auth.log.1 /var/log/auth.log
+```
+
+```
+[CRITIQUE] Brute-force SSH depuis 203.0.113.7
+  du 2026-12-29 02:00:00 au 2026-12-29 02:04:06 (UTC)
+  42 échec(s) sur 3 compte(s) : root (30), admin (10), test (2)
+  connexion réussie pendant l'attaque : root. Compte peut-être compromis, à vérifier.
+
+1 alerte(s)
+```
+
+Une alerte s'ouvre quand une même source accumule **10 échecs en 10 minutes**. Elle devient **critique** si cette source réussit ensuite à se connecter. Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
+
+### Options
+
 | Option | Rôle |
 |---|---|
-| `--json` | écrit les événements en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
+| `--json` | écrit les événements (`parse`) ou les alertes (`detect`) en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
 | `--year 2025` | année des dernières lignes, si le log n'en contient pas |
 | `--utc-offset=-05:00` | fuseau du serveur, si le log n'en contient pas |
 
@@ -66,7 +87,17 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - **Les lignes regroupées sont comptées en entier** : `message repeated 5 times` vaut cinq tentatives.
 - **Une adresse, une seule forme** : `::ffff:203.0.113.7` devient `203.0.113.7`, sinon un même attaquant compterait pour deux.
 - **Lecture ligne par ligne** : un log de plusieurs Go ne remplit pas la mémoire. Une ligne de plus de 256 Ko n'est pas analysée, et le résumé le signale. Un fichier compressé incomplet est lu jusqu'à la coupure, puis signalé.
+- **Une attaque, une alerte.** Un incident dure tant que la source continue, et se ferme après 10 minutes de calme : une attaque de trois heures ne donne pas des centaines d'alertes.
+- **Seuls les essais de mot de passe comptent.** Un client SSH ordinaire présente toutes ses clés avant de demander un mot de passe : compter ces refus accuserait des utilisateurs normaux. Les comptes inexistants ne sont pas comptés deux fois.
+- **En IPv6, on compte par réseau /64.** Un simple abonné en reçoit un entier : changer d'adresse à chaque essai ne suffit pas à rester sous le seuil.
+- **Les lignes piégées comptent aussi**, regroupées sous une adresse inconnue.
+- **L'attaquant ne peut pas saturer l'outil** : les échecs gardés par source, les noms de comptes retenus et les sources suivies sont limités.
 - Le texte venu des logs est affiché sans ses caractères de contrôle.
+
+## Limites
+
+- Une attaque très lente (moins de 10 essais en 10 minutes) ou répartie sur beaucoup d'adresses passe sous le seuil.
+- Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble.
 
 ## Tests
 
@@ -80,7 +111,8 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 
 - [x] Lecture des logs SSH
 - [x] Lecture des logs Apache et Nginx, fichiers `.gz`
-- [ ] Détection : brute-force SSH et password spraying
+- [x] Détection du brute-force SSH
+- [ ] Détection du password spraying
 - [ ] Détection web : scans, injections SQL et XSS, outils d'attaque
 - [ ] Règles configurables, gravité, MITRE ATT&CK, corrélation SSH et web
 - [ ] Alertes en base SQLite, export, suivi en temps réel
