@@ -109,17 +109,23 @@ class LoginDetector:
             # Un login_failed suit en général pour le même essai : seul le nom du compte compte ici
             self._attempt(key, event.time, user, 0)
         elif event.action == LOGIN_SUCCESS and key:
-            source = self._sources.get(key)
-            if source and self._near(source, event.time):
-                if source.incident is None:  # l'attaquant peut trouver avant le seuil, puis continuer
-                    source.successes[user] = event.time
-                elif user not in source.incident.compromised:
-                    source.incident.compromised.append(user)
+            source = self._source(key, event.time)
+            if source.incident is None:
+                # Retenu même sans échec avant : l'attaquant peut réussir au premier essai, puis continuer
+                source.last = max(source.last, event.time)
+                source.successes[user] = event.time
+            elif user not in source.incident.compromised:
+                source.incident.compromised.append(user)
 
-    def _attempt(self, key: str, time: datetime, user: str, failures: int) -> None:
+    def _source(self, key: str, time: datetime) -> _Source:
+        """État de la source, remis à zéro après une fenêtre sans activité."""
         source = self._sources.get(key)
         if source is None or not self._near(source, time):
             source = self._sources[key] = _Source(last=time)
+        return source
+
+    def _attempt(self, key: str, time: datetime, user: str, failures: int) -> None:
+        source = self._source(key, time)
         source.last = max(source.last, time)
         if source.incident:
             source.incident.add(time, user, failures)
