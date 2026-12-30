@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from urllib.parse import unquote
 
 from .events import REQUEST, Event
-from .injection import SQLI, TRAVERSAL, XSS, find_injections
+from .injection import SQLI, TRAVERSAL, XSS, excerpt, find_injections
 from .tracker import CRITICAL, HIGH, MEDIUM, SourceTracker, source_key
 
 WEB_SCAN, WEB_INJECTION = "web_scan", "web_injection"
@@ -171,8 +171,14 @@ def inspect(event: Event) -> _Request | None:
     signs += find_injections(event.path, event.referer, event.agent)
     if not signs:
         return None
-    # Pour une injection, l'attaque est souvent dans les paramètres : on les garde dans l'exemple
-    shown = event.path if any(sign in INJECTIONS for sign in signs) else raw_path
+    # L'exemple montre l'attaque là où elle se trouve, et rien d'autre
+    shown = raw_path
+    if find_injections(event.path):
+        shown = excerpt(event.path)
+    elif find_injections(event.referer):
+        shown = f"{shorten(raw_path)} [referer : {excerpt(event.referer)}]"
+    elif find_injections(event.agent):
+        shown = f"{shorten(raw_path)} [navigateur : {event.agent}]"
     served = secret and event.status in (200, 206) and event.size > 0
     return _Request(event.time, shorten(shown), tuple(signs), identity=hash(raw_path),
                     tool=tool[1].lower() if tool else "",

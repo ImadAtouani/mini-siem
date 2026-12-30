@@ -117,7 +117,8 @@ class InjectionTest(unittest.TestCase):
         self.assertEqual((incident.rule, incident.findings), ("web_injection", {"tool": 1, "xss": 1}))
 
     def test_other_headers(self):
-        self.assertEqual(len(detect([web(agent="x' or 1=1")])), 1)
+        incident, = detect([web(path="/p?token=abc", agent="x' or 1=1")])
+        self.assertEqual(incident.samples["sqli"], ["/p [navigateur : x' or 1=1]"])
 
 
 class RobustnessTest(unittest.TestCase):

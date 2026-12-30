@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from minisiem.injection import find_injections, simplify
+from minisiem.injection import _without_comments, excerpt, find_injections, simplify
 
 ATTACKS = {
     "sqli": [
@@ -47,8 +47,22 @@ class InjectionTest(unittest.TestCase):
         self.assertEqual(find_injections("/", "", "x' or 1=1"), ["sqli"])
 
     def test_simplify(self):
-        self.assertEqual(simplify("A%2520/*x*/B\t\n C"), "a b c")
-        self.assertEqual(simplify("a/*!50000b*/c/*d"), "a b c d")
+        self.assertEqual(simplify("A%2520B\t\n C"), "a b c")
+        self.assertEqual(_without_comments("a/*x*/b/*!50000c*/d/*e"), "a b c d e")
+
+    def test_attack_between_comment_marks(self):
+        # Pour le serveur, ce sont trois paramètres : l'attaque est bien exécutée
+        for kind, attack in (("sqli", "1' or 1=1"), ("xss", "<script>x</script>"),
+                             ("path_traversal", "../../x")):
+            self.assertEqual(find_injections(f"/p?a=/*&q={attack}&b=*/"), [kind])
+
+    def test_excerpt_hides_other_parameters(self):
+        self.assertEqual(excerpt("/p?password=abc&q=<script>&token=def"), "/p?q=<script>&[...]")
+        self.assertEqual(excerpt("/../../x?token=abc"), "/../../x?[...]")
+        self.assertEqual(excerpt("/p?q=<script>"), "/p?q=<script>")
+        # Attaque répartie sur deux paramètres : tout est montré, sauf les secrets
+        self.assertEqual(excerpt("/p?a=union&b=2&token=abc"), "/p?a=union&b=2&token=***")
+        self.assertNotIn("abc", excerpt("/p?" + "x=<script>&" * 200 + "token=abc"))
 
     def test_hostile_text_is_fast(self):
         start = time.perf_counter()

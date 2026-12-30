@@ -1,6 +1,6 @@
 """Injections SQL, XSS et remontées de dossiers dans le texte d'une requête.
 
-Le texte est d'abord ramené à une forme simple (décodage, minuscules, commentaires SQL retirés), pour
+Le texte est d'abord ramené à une forme simple (décodage, minuscules, puis commentaires SQL retirés), pour
 que « UnIoN/**/SeLeCt » et « %2575nion%20select » soient lus comme « union select ». Les motifs
 demandent ensuite une syntaxe d'attaque, pas un simple mot : « select » ou « script » seuls apparaissent
 dans des adresses normales.
@@ -58,9 +58,12 @@ def find_injections(*texts: str) -> list[str]:
 
 
 def _search(text: str) -> tuple[str, ...]:
+    # Avec et sans les commentaires SQL : « ?a=/*&q=ATTAQUE&b=*/ » n'est un commentaire que pour nous,
+    # le serveur sépare les paramètres et exécute l'attaque
     text = simplify(text)
+    variants = [text, _spaces(_without_comments(text))] if "/*" in text else [text]
     found = []
-    if SQL_HINT.search(text) and SQL.search(text):
+    if any(SQL_HINT.search(variant) and SQL.search(variant) for variant in variants):
         found.append(SQLI)
     if _has_script(text):
         found.append(XSS)
@@ -89,8 +92,35 @@ def simplify(text: str) -> str:
         if decoded == text:
             break
         text = decoded
-    text = _without_comments(text.replace("\0", "").replace("\ufffd", " ").lower())
+    return _spaces(text.replace("\0", "").replace("\ufffd", " ").lower())
+
+
+def _spaces(text: str) -> str:
     return re.sub(r"\s+", " ", text)
+
+
+SECRET_NAME = re.compile(r"pass|pwd|token|secret|session|sid|auth|key|jwt|code|mail|sig", re.IGNORECASE)
+MAX_PARAMETERS = 100
+
+
+def excerpt(url: str) -> str:
+    """Adresse réduite aux paramètres qui contiennent l'attaque.
+
+    Les autres peuvent contenir un mot de passe ou un jeton de session, qui n'ont rien à faire dans une
+    alerte. Si aucun paramètre n'est suspect à lui seul, ils sont gardés, sans la valeur des secrets.
+    """
+    path, mark, query = url.partition("?")
+    if not mark:
+        return url
+    parameters = query.split("&")
+    if len(parameters) <= MAX_PARAMETERS:
+        kept = [parameter for parameter in parameters if find_injections(parameter)]
+        if kept or find_injections(path):
+            dropped = ["[...]"] if len(kept) < len(parameters) else []
+            return path + mark + "&".join(kept + dropped)
+    masked = [f"{name}=***" if equal and SECRET_NAME.search(name) else name + equal + value
+              for name, equal, value in (parameter.partition("=") for parameter in parameters)]
+    return path + mark + "&".join(masked)
 
 
 def _without_comments(text: str) -> str:

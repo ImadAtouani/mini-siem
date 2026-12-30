@@ -127,6 +127,7 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - **Un site WordPress n'est pas accusé d'en être un** : `/wp-login.php` n'est suspect que s'il n'existe pas sur le serveur.
 - **Les chemins déguisés sont reconnus** : `//%2Eenv`, `/./.ENV` et `/%252eenv` sont lus comme `/.env`.
 - **Les injections sont cherchées dans un texte simplifié** : décodé jusqu'à cinq fois, en minuscules, sans commentaires SQL. `UnIoN/**/SeLeCt` et `%2575nion%20select` sont lus comme `union select`. Les motifs demandent une vraie syntaxe d'attaque : chercher « rock and roll » ou « d'or » ne déclenche rien.
+- **Une alerte ne recopie pas les secrets** : l'exemple ne montre que le paramètre qui contient l'attaque, pas les mots de passe ou les jetons des autres.
 - **Une ligne construite pour bloquer l'analyse ne marche pas** : les répétitions des motifs sont bornées, et des tests mesurent le temps passé sur des lignes hostiles.
 - **Les lignes piégées comptent aussi**, regroupées sous une adresse inconnue.
 - **L'attaquant ne peut pas saturer l'outil** : les échecs gardés par source, les noms de comptes retenus et les sources suivies sont limités.
