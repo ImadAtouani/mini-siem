@@ -72,14 +72,16 @@ def _search(text: str) -> tuple[str, ...]:
 def _variants(text: str) -> list[str]:
     """Lectures possibles du texte, selon la façon dont les commentaires « /* ... */ » sont compris.
 
-    Le serveur sépare les paramètres avant de les donner à la base : un commentaire ne peut pas aller de
-    l'un à l'autre. Sans cela, « ?a=/*&id=1 union/**/select 1 » cacherait l'attaque.
+    Le serveur sépare le chemin, les paramètres, leurs noms et leurs valeurs avant de les donner à la
+    base : un commentaire ne peut pas aller de l'un à l'autre. Sans cela, « ?a=/*&id=1 union/**/select 1 »
+    cacherait l'attaque.
     """
     simple = simplify(text)
     if "/*" not in simple:
         return [simple]
-    by_parameter = "&".join(_without_comments(simplify(parameter)) for parameter in text.split("&"))
-    return list(dict.fromkeys((simple, _spaces(_without_comments(simple)), _spaces(by_parameter))))
+    separated = ["&".join(_without_comments(simplify(part)) for part in re.split(separators, text))
+                 for separators in ("[?&]", "[?&=]")]
+    return list(dict.fromkeys(_spaces(form) for form in (simple, _without_comments(simple), *separated)))
 
 
 _cached_search = lru_cache(maxsize=4096)(_search)   # les mêmes navigateurs et pages reviennent sans cesse
@@ -110,7 +112,7 @@ def _spaces(text: str) -> str:
 
 
 SECRET_NAME = re.compile(r"pass|pwd|token|secret|session|sid|auth|key|jwt|code|mail|sig")
-NESTED_SECRET = re.compile(r"[?&;][^?&;=]{0,40}(?:" + SECRET_NAME.pattern + r")[^?&;=]{0,40}=")
+PLAIN_NAME = re.compile(r"[\w.\[\]-]{1,40}")
 MAX_PARAMETERS = 100
 
 
@@ -134,16 +136,18 @@ def excerpt(url: str) -> str:
 
 
 def _without_secret(parameter: str) -> str:
-    """L'attaque peut viser le champ du mot de passe lui-même, ou une adresse qui en contient un."""
-    name, _, value = parameter.partition("=")
-    if SECRET_NAME.search(simplify(name)) or NESTED_SECRET.search(simplify(value)):
-        return _hidden(parameter)
-    return parameter
+    """L'attaque peut viser le champ du mot de passe, ou une adresse qui contient un jeton.
+
+    Au moindre mot qui évoque un secret, tout est masqué : mieux vaut un exemple perdu qu'un mot de passe
+    dans une alerte. Le type d'attaque reste indiqué.
+    """
+    return _hidden(parameter) if SECRET_NAME.search(simplify(parameter)) else parameter
 
 
 def _hidden(parameter: str) -> str:
+    """Le nom seul, s'il a l'air d'un nom : « password%3Dabc » n'a pas de « = » visible."""
     name, equal, _ = parameter.partition("=")
-    return name + equal + "***" if equal else name
+    return f"{name}=***" if equal and PLAIN_NAME.fullmatch(name) else "***"
 
 
 def _without_comments(text: str) -> str:

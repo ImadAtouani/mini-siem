@@ -58,6 +58,8 @@ class InjectionTest(unittest.TestCase):
 
     def test_comments_do_not_cross_parameters(self):
         self.assertEqual(find_injections("/p?a=/*&id=1 union/**/select 1,2"), ["sqli"])
+        self.assertEqual(find_injections("/p/*?id=1 union/**/select 1,2"), ["sqli"])
+        self.assertEqual(find_injections("/p?a/*=1 union/**/select 1,2"), ["sqli"])
         self.assertEqual(find_injections("/s?q=';alert/**/(1)//"), ["xss"])
 
     def test_excerpt_hides_other_parameters(self):
@@ -67,7 +69,11 @@ class InjectionTest(unittest.TestCase):
         # Attaque répartie sur deux paramètres : seuls les noms sont montrés
         self.assertEqual(excerpt("/p?a=union&b=2&token=abc"), "/p?a=***&b=***&token=***")
         # L'attaque vise le champ du mot de passe, ou une adresse qui contient un jeton
-        self.assertEqual(excerpt("/p?p%61ssword=abc' or 1=1"), "/p?p%61ssword=***")
+        self.assertEqual(excerpt("/p?p%61ssword=abc' or 1=1"), "/p?***")
+        self.assertEqual(excerpt("/p?password=abc' or 1=1"), "/p?password=***")
+        for query in ("password%3Dabc<script>", "password%3Dabc' or 1=1", "u=javascript:x%23token=abc",
+                      "u=token=abc<script>", "a=union&abc", "abc&a=union"):
+            self.assertNotIn("abc", excerpt("/p?" + query), query)
         self.assertEqual(excerpt("/p?u=javascript:x%26token%3Dabc"), "/p?u=***")
         self.assertNotIn("abc", excerpt("/p?" + "x=<script>&" * 200 + "token=abc"))
 
