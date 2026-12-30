@@ -137,7 +137,8 @@ def print_web_details(incident: WebIncident) -> None:
         if sign != TOOL:
             print(f"  exemples, {SIGNS[sign]} : {safe('  '.join(paths))}")
     if incident.exposed:
-        print(f"  fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}. "
+        print(f"  fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}"
+              f"{f' et {incident.exposed_more} autre(s) réponse(s)' if incident.exposed_more else ''}. "
               "À vérifier tout de suite.")
 
 

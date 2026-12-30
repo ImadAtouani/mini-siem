@@ -12,6 +12,7 @@ Comme pour SSH, une source ne donne qu'un incident tant qu'elle continue.
 
 from __future__ import annotations
 
+import posixpath
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ class WebIncident:
     samples: dict[str, list[str]] = field(default_factory=dict)
     tools: list[str] = field(default_factory=list)
     exposed: list[str] = field(default_factory=list)           # fichiers sensibles que le serveur a donnés
+    exposed_more: int = 0                                      # réponses au-delà de MAX_EXPOSED fichiers
 
     @property
     def rule(self) -> str:
@@ -84,15 +86,18 @@ class WebIncident:
                 samples.append(request.path)
         if request.tool and request.tool not in self.tools:
             self.tools.append(request.tool)
-        if request.exposed and request.path not in self.exposed and len(self.exposed) < MAX_EXPOSED:
-            self.exposed.append(request.path)
+        if request.exposed and request.exposed not in self.exposed:
+            if len(self.exposed) < MAX_EXPOSED:
+                self.exposed.append(request.exposed)
+            else:
+                self.exposed_more += 1
 
     def to_dict(self) -> dict:
         return {
             "rule": self.rule, "severity": self.severity, "source": self.source,
             "first": self.first.isoformat(), "last": self.last.isoformat(), "requests": self.requests,
             "findings": dict(self.findings), "samples": self.samples, "tools": self.tools,
-            "exposed": self.exposed,
+            "exposed": self.exposed, "exposed_more": self.exposed_more,
         }
 
 
@@ -104,7 +109,7 @@ class _Request:
     signs: tuple[str, ...]
     identity: int           # du chemin complet : deux longs chemins peuvent commencer pareil
     tool: str = ""
-    exposed: bool = False
+    exposed: str = ""       # fichier sensible donné par le serveur
 
 
 @dataclass
@@ -152,7 +157,7 @@ class WebDetector:
 
 def inspect(event: Event) -> _Request | None:
     """Signes suspects de la requête, ou None si elle est ordinaire."""
-    raw_path = event.path.partition("?")[0]
+    raw_path = re.split(r"[?#]", event.path, maxsplit=1)[0]
     path = clean_path(raw_path)
     signs = []
     secret = SECRETS.search(path) is not None
@@ -168,9 +173,15 @@ def inspect(event: Event) -> _Request | None:
         return None
     # Pour une injection, l'attaque est souvent dans les paramètres : on les garde dans l'exemple
     shown = event.path if any(sign in INJECTIONS for sign in signs) else raw_path
-    return _Request(event.time, shown[:MAX_TEXT], tuple(signs), identity=hash(raw_path),
+    served = secret and event.status in (200, 206) and event.size > 0
+    return _Request(event.time, shorten(shown), tuple(signs), identity=hash(raw_path),
                     tool=tool[1].lower() if tool else "",
-                    exposed=secret and event.status in (200, 206) and event.size > 0)
+                    exposed=shorten(path) if served else "")
+
+
+def shorten(text: str) -> str:
+    """Garde le début et la fin : le nom du fichier est à la fin, le couper permettrait de le cacher."""
+    return text if len(text) <= MAX_TEXT else text[:60] + "[...]" + text[-(MAX_TEXT - 65):]
 
 
 def decode(text: str) -> str:
@@ -184,6 +195,11 @@ def decode(text: str) -> str:
 
 
 def clean_path(path: str) -> str:
-    """Forme simple d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env »."""
+    """Forme simple d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env ».
+
+    Comme un serveur : « /.git/x/../config » devient « /.git/config », et les paramètres « ;x=1 » des
+    serveurs Java sont retirés.
+    """
     path = decode(path).replace("\\", "/").lower()
-    return re.sub(r"/(?:\.?/)+", "/", path).rstrip(" \0")
+    path = re.sub(r";[^/]*", "", path).rstrip(" \0")
+    return posixpath.normpath(re.sub(r"/{2,}", "/", path)) if path else ""

@@ -74,7 +74,7 @@ class SensitivePathTest(unittest.TestCase):
         for path in ("/.env", "/.env.local", "/.git/config", "/app/.git/HEAD", "/backup.zip", "/dump.sql.gz",
                      "/wp-config.php.bak", "/.aws/credentials", "/actuator/env"):
             incident, = detect([web(path=path)])
-            self.assertEqual((incident.severity, incident.exposed), ("critical", [path]))
+            self.assertEqual((incident.severity, incident.exposed), ("critical", [path.lower()]))
         self.assertEqual(detect([web(path="/.env", status=403)]), [])
         self.assertEqual(detect([web(path="/.env", size=0)]), [])
 
@@ -85,7 +85,9 @@ class SensitivePathTest(unittest.TestCase):
 
     def test_disguised_paths(self):
         for path in ("//.env", "/./.env", "/%2eenv", "/%252eenv", "/.ENV", "/.env/", "/.env?x=1", "/.env%00",
-                     "/a\\.env", "http://exemple.fr/.env"):
+                     "/a\\.env", "http://exemple.fr/.env",
+                     "/.git/x/../config", "/.git/x/%2e%2e/config", "/.env#x",
+                     "/x/..;/.env", "/.env;jsessionid=1", "/.env/."):
             self.assertEqual(detect([web(path=path)])[0].severity, "critical", path)
         self.assertEqual(clean_path("/a//b/././c"), "/a/b/c")
 
@@ -121,7 +123,17 @@ class InjectionTest(unittest.TestCase):
 class RobustnessTest(unittest.TestCase):
     def test_limits(self):
         incident, = detect(web(i * 0.01, f"/{i}/.env") for i in range(500))
-        self.assertEqual((incident.requests, len(incident.exposed)), (500, MAX_EXPOSED))
+        self.assertEqual((incident.requests, len(incident.exposed), incident.exposed_more),
+                         (500, MAX_EXPOSED, 500 - MAX_EXPOSED))
+
+    def test_variants_of_one_file_are_listed_once(self):
+        incident, = detect(web(i, "/" + "x/../" * i + ".env") for i in range(30))
+        self.assertEqual((incident.exposed, incident.exposed_more), (["/.env"], 0))
+
+    def test_long_path_cannot_hide_the_file(self):
+        incident, = detect([web(path="/" + "a" * 5000 + "/.env")])
+        self.assertTrue(incident.exposed[0].endswith("/.env"))
+        self.assertTrue(incident.samples["sensitive_path"][0].endswith("/.env"))
 
     def test_hostile_text_is_fast(self):
         start = time.perf_counter()

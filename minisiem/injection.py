@@ -21,7 +21,7 @@ MAX_DECODING = 5
 SQL = re.compile(r"""
     \bunion[ (]{1,5}(?:(?:all|distinct)[ (]{1,5})?select\b
   | ['"`][ )]{0,5}(?:(?:or|and|xor|having)\b|\|\||&&)[ (]{0,5}(?:not\ )?
-        (?:['"`][\w.]{0,40}['"`]?|[\w.]{1,40})\ ?(?:=|<|>|!=|like\b|between\b|in\b|is\b|regexp\b)  # ' or 'a'='a
+        (?:['"`][\w.]{0,40}['"`]?|[\w.]{1,40})\ ?(?:=|<|>|!=|like\b|between\b|in\b|is\b|regexp\b)
   | \b(?:or|and|xor)[ (]{1,5}(?:not\ )?(?:\d{1,20}|(['"`])[^'"`]{0,40}\1)\ ?(?:=|<|>|like\b)\ ?['"`(]?\w
   | '[ );]{0,5}(?:--|\#)                                             # admin'--
   | \b(?:order|group)\ by\ \d{1,4}\ ?(?:--|\#|\Z)
