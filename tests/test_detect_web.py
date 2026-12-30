@@ -103,6 +103,21 @@ class ToolTest(unittest.TestCase):
             self.assertEqual(detect([web(agent=agent)]), [], agent)
 
 
+class InjectionTest(unittest.TestCase):
+    def test_one_request_is_enough(self):
+        incident, = detect([web(path="/p?id=1%27%20or%20%271%27=%271")])
+        self.assertEqual((incident.rule, incident.severity, incident.findings),
+                         ("web_injection", "high", {"sqli": 1}))
+        self.assertEqual(incident.samples["sqli"], ["/p?id=1%27%20or%20%271%27=%271"])
+
+    def test_scan_that_becomes_an_attack(self):
+        incident, = detect([web(0, agent="sqlmap/1.9"), web(1, "/p?q=<script>x</script>")])
+        self.assertEqual((incident.rule, incident.findings), ("web_injection", {"tool": 1, "xss": 1}))
+
+    def test_other_headers(self):
+        self.assertEqual(len(detect([web(agent="x' or 1=1")])), 1)
+
+
 class RobustnessTest(unittest.TestCase):
     def test_limits(self):
         incident, = detect(web(i * 0.01, f"/{i}/.env") for i in range(500))

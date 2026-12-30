@@ -1,9 +1,11 @@
 """Détection des attaques dans les logs d'accès web.
 
-Trois signes d'un scan sont recherchés, pour chaque source :
+Pour chaque source, on cherche d'abord les signes d'un scan :
 - beaucoup de pages absentes différentes : l'attaquant devine des adresses ;
 - des chemins sensibles : fichiers de secrets (/.env, /.git/config) ou interfaces d'administration ;
 - un outil d'attaque qui donne son nom dans l'en-tête User-Agent.
+
+Et des attaques visant l'application : injections SQL, XSS, remontées de dossiers (injection.py).
 
 Comme pour SSH, une source ne donne qu'un incident tant qu'elle continue.
 """
@@ -17,9 +19,11 @@ from datetime import datetime, timedelta
 from urllib.parse import unquote
 
 from .events import REQUEST, Event
-from .tracker import CRITICAL, MEDIUM, SourceTracker, source_key
+from .injection import SQLI, TRAVERSAL, XSS, find_injections
+from .tracker import CRITICAL, HIGH, MEDIUM, SourceTracker, source_key
 
-WEB_SCAN = "web_scan"
+WEB_SCAN, WEB_INJECTION = "web_scan", "web_injection"
+INJECTIONS = (SQLI, XSS, TRAVERSAL)
 
 # Signes relevés sur une requête
 NOT_FOUND, SENSITIVE, TOOL = "not_found", "sensitive_path", "tool"
@@ -60,11 +64,15 @@ class WebIncident:
 
     @property
     def rule(self) -> str:
-        return WEB_SCAN
+        return WEB_INJECTION if self._injected else WEB_SCAN
+
+    @property
+    def _injected(self) -> bool:
+        return any(sign in self.findings for sign in INJECTIONS)
 
     @property
     def severity(self) -> str:
-        return CRITICAL if self.exposed else MEDIUM
+        return CRITICAL if self.exposed else HIGH if self._injected else MEDIUM
 
     def add(self, request: _Request) -> None:
         self.first, self.last = min(self.first, request.time), max(self.last, request.time)
@@ -133,7 +141,7 @@ class WebDetector:
             old for old in source.recent
             if old.time >= event.time - self.window and old.identity != request.identity)
         recent.append(request)
-        if request.tool or request.exposed or any(
+        if request.tool or request.exposed or any(sign in INJECTIONS for sign in request.signs) or any(
                 sum(sign in old.signs for old in recent) >= limit for sign, limit in self.limits.items()):
             source.incident = WebIncident(key, event.time, event.time)
             for old in recent:
@@ -155,9 +163,12 @@ def inspect(event: Event) -> _Request | None:
     tool = TOOLS.search(event.agent)
     if tool:
         signs.append(TOOL)
+    signs += find_injections(event.path, event.referer, event.agent)
     if not signs:
         return None
-    return _Request(event.time, raw_path[:MAX_TEXT], tuple(signs), identity=hash(raw_path),
+    # Pour une injection, l'attaque est souvent dans les paramètres : on les garde dans l'exemple
+    shown = event.path if any(sign in INJECTIONS for sign in signs) else raw_path
+    return _Request(event.time, shown[:MAX_TEXT], tuple(signs), identity=hash(raw_path),
                     tool=tool[1].lower() if tool else "",
                     exposed=secret and event.status in (200, 206) and event.size > 0)
 

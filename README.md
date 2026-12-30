@@ -57,9 +57,17 @@ minisiem detect /var/log/auth.log /var/log/nginx/access.log
   du 2026-12-30 09:12:00 au 2026-12-30 09:12:27 (UTC)
   28 requête(s) suspecte(s) : pages absentes (27), chemins sensibles (4)
   exemples, chemins sensibles : /.env  /.git/config  /wp-login.php  /phpmyadmin/
+  exemples, pages absentes : /.git/config  /wp-login.php  /phpmyadmin/  /admin  /old
   fichier sensible donné par le serveur : /.env. À vérifier tout de suite.
 
-2 alerte(s)
+[ÉLEVÉE] Attaque web depuis 192.0.2.44
+  du 2026-12-30 09:13:00 au 2026-12-30 09:13:05 (UTC)
+  3 requête(s) suspecte(s) : injection SQL (1), XSS (1), remontée de dossiers (1)
+  exemples, injection SQL : /produit?id=1%27%20UNION/**/SELECT%201,2--%20
+  exemples, XSS : /recherche?q=%3Cscript%3Ex%3C/script%3E
+  exemples, remontée de dossiers : /img?f=../../../../etc/passwd
+
+3 alerte(s)
 ```
 
 Le code de sortie est 0 sans alerte, 1 avec au moins une alerte et 2 si un fichier est illisible : la commande s'utilise telle quelle dans un script.
@@ -81,6 +89,7 @@ Elle devient **critique** si cette source réussit à se connecter pendant l'att
 | Pages absentes (404) | 20 pages différentes |
 | Chemins sensibles : secrets (`/.env`, `/.git/config`, sauvegardes...) ou interfaces d'administration absentes du site (`/wp-login.php`, `/phpmyadmin/`...) | 3 chemins différents |
 | Outil d'attaque reconnu à son nom (sqlmap, nikto, gobuster, nuclei...) | 1 requête |
+| Injection SQL, XSS ou remontée de dossiers (`../../etc/passwd`) dans l'adresse, le referer ou le navigateur | 1 requête |
 | Fichier de secrets **réellement donné** par le serveur (code 200) | 1 requête, alerte **critique** |
 
 ### Options
@@ -117,6 +126,8 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - **En IPv6, on compte par réseau /64.** Un simple abonné en reçoit un entier : changer d'adresse à chaque essai ne suffit pas à rester sous le seuil.
 - **Un site WordPress n'est pas accusé d'en être un** : `/wp-login.php` n'est suspect que s'il n'existe pas sur le serveur.
 - **Les chemins déguisés sont reconnus** : `//%2Eenv`, `/./.ENV` et `/%252eenv` sont lus comme `/.env`.
+- **Les injections sont cherchées dans un texte simplifié** : décodé jusqu'à cinq fois, en minuscules, sans commentaires SQL. `UnIoN/**/SeLeCt` et `%2575nion%20select` sont lus comme `union select`. Les motifs demandent une vraie syntaxe d'attaque : chercher « rock and roll » ou « d'or » ne déclenche rien.
+- **Une ligne construite pour bloquer l'analyse ne marche pas** : les répétitions des motifs sont bornées, et des tests mesurent le temps passé sur des lignes hostiles.
 - **Les lignes piégées comptent aussi**, regroupées sous une adresse inconnue.
 - **L'attaquant ne peut pas saturer l'outil** : les échecs gardés par source, les noms de comptes retenus et les sources suivies sont limités.
 - Le texte venu des logs est affiché sans ses caractères de contrôle.
@@ -124,6 +135,7 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 ## Limites
 
 - Une attaque très lente (moins de 10 essais et de 5 comptes en 10 minutes) ou répartie sur beaucoup d'adresses passe sous le seuil.
+- Une tentative d'injection n'est pas une injection réussie : le log ne permet pas de le savoir. Les données envoyées en POST n'y apparaissent pas non plus.
 - Le nom de l'outil d'attaque est donné par l'attaquant, qui peut le changer. C'est un indice facile, pas une protection.
 - Un site qui répond 200 à toutes les adresses, même inexistantes, donnera de fausses alertes critiques.
 - Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble.
@@ -143,7 +155,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Détection du brute-force SSH
 - [x] Détection du password spraying
 - [x] Détection des scans web et des outils d'attaque
-- [ ] Détection des injections SQL et XSS
+- [x] Détection des injections SQL, XSS et remontées de dossiers
 - [ ] Règles configurables, gravité, MITRE ATT&CK, corrélation SSH et web
 - [ ] Alertes en base SQLite, export, suivi en temps réel
 - [ ] Application Windows avec tableau de bord

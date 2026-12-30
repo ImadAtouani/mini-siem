@@ -13,18 +13,21 @@ from datetime import datetime, timedelta, timezone
 
 from . import __version__
 from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, MAX_ACCOUNTS, PASSWORD_SPRAYING, Incident
-from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_SCAN, WebIncident
+from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_INJECTION, WEB_SCAN, WebIncident
 from .display import safe
 from .engine import Engine
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
+from .injection import SQLI, TRAVERSAL, XSS
 from .reader import LogError, ReadStats, read_events
 from .tracker import CRITICAL, HIGH, MEDIUM
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
           INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
 RULES = {BRUTE_FORCE: "Brute-force SSH", PASSWORD_SPRAYING: "Password spraying SSH",
-         ACCOUNT_ENUMERATION: "Recherche de comptes SSH", WEB_SCAN: "Scan web"}
-SIGNS = {NOT_FOUND: "pages absentes", SENSITIVE: "chemins sensibles", TOOL: "outil d'attaque"}
+         ACCOUNT_ENUMERATION: "Recherche de comptes SSH", WEB_SCAN: "Scan web",
+         WEB_INJECTION: "Attaque web"}
+SIGNS = {NOT_FOUND: "pages absentes", SENSITIVE: "chemins sensibles", TOOL: "outil d'attaque",
+         SQLI: "injection SQL", XSS: "XSS", TRAVERSAL: "remontée de dossiers"}
 SEVERITIES = {MEDIUM: "MOYENNE", HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
 TOP = 5
 
