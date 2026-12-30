@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from minisiem.__main__ import main
-from minisiem.detect_web import MAX_EXPOSED, MAX_SAMPLES, MAX_TEXT, WebDetector, clean_path
+from minisiem.detect_web import MAX_EXPOSED, MAX_SAMPLES, MAX_TEXT, WebDetector, clean_paths
 from minisiem.events import Event
 
 START = datetime(2026, 12, 30, 9, 0, tzinfo=timezone.utc)
@@ -87,9 +87,13 @@ class SensitivePathTest(unittest.TestCase):
         for path in ("//.env", "/./.env", "/%2eenv", "/%252eenv", "/.ENV", "/.env/", "/.env?x=1", "/.env%00",
                      "/a\\.env", "http://exemple.fr/.env",
                      "/.git/x/../config", "/.git/x/%2e%2e/config", "/.env#x",
-                     "/x/..;/.env", "/.env;jsessionid=1", "/.env/."):
+                     "/x/..;/.env", "/.env;jsessionid=1",
+                     "/.env/.", "/.git/;x/../config", "/.aws/;/../credentials", "/.git//../config",
+                     "/.env;/", "/.env ;x"):
             self.assertEqual(detect([web(path=path)])[0].severity, "critical", path)
-        self.assertEqual(clean_path("/a//b/././c"), "/a/b/c")
+        self.assertEqual(clean_paths("/a//b/././c"), ["/a/b/c"])
+        self.assertEqual(clean_paths("/../../a"), ["/a"])
+        self.assertEqual(set(clean_paths("/a/;x/../b")), {"/a/b", "/b"})
 
 
 class ToolTest(unittest.TestCase):

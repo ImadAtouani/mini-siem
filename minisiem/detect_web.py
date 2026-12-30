@@ -12,7 +12,6 @@ Comme pour SSH, une source ne donne qu'un incident tant qu'elle continue.
 
 from __future__ import annotations
 
-import posixpath
 import re
 from collections import Counter, deque
 from dataclasses import dataclass, field
@@ -158,10 +157,10 @@ class WebDetector:
 def inspect(event: Event) -> _Request | None:
     """Signes suspects de la requête, ou None si elle est ordinaire."""
     raw_path = re.split(r"[?#]", event.path, maxsplit=1)[0]
-    path = clean_path(raw_path)
+    paths = clean_paths(raw_path)
     signs = []
-    secret = SECRETS.search(path) is not None
-    if secret or (event.status == 404 and PANELS.search(path)):
+    secret = next((path for path in paths if SECRETS.search(path)), "")
+    if secret or (event.status == 404 and any(PANELS.search(path) for path in paths)):
         signs.append(SENSITIVE)
     if event.status == 404:
         signs.append(NOT_FOUND)
@@ -182,7 +181,7 @@ def inspect(event: Event) -> _Request | None:
     served = secret and event.status in (200, 206) and event.size > 0
     return _Request(event.time, shorten(shown), tuple(signs), identity=hash(raw_path),
                     tool=tool[1].lower() if tool else "",
-                    exposed=shorten(path) if served else "")
+                    exposed=shorten(secret) if served else "")
 
 
 def shorten(text: str) -> str:
@@ -200,12 +199,26 @@ def decode(text: str) -> str:
     return text
 
 
-def clean_path(path: str) -> str:
-    """Forme simple d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env ».
+def clean_paths(path: str) -> list[str]:
+    """Formes simples d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env ».
 
-    Comme un serveur : « /.git/x/../config » devient « /.git/config », et les paramètres « ;x=1 » des
-    serveurs Java sont retirés.
+    Les serveurs ne lisent pas tous un chemin de la même façon : certains fusionnent les « // », et les
+    serveurs Java retirent les paramètres « ;x=1 ». On donne toutes les lectures plausibles : en choisir
+    une seule laisserait passer les chemins construits pour les autres.
     """
-    path = decode(path).replace("\\", "/").lower()
-    path = re.sub(r";[^/]*", "", path).rstrip(" \0")
-    return posixpath.normpath(re.sub(r"/{2,}", "/", path)) if path else ""
+    path = decode(path).replace("\\", "/").lower().rstrip(" \0")
+    without_parameters = re.sub(r";[^/]*", "", path).rstrip(" \0")
+    return list(dict.fromkeys(_resolve(form, merge) for form in dict.fromkeys((path, without_parameters))
+                              for merge in (True, False)))
+
+
+def _resolve(path: str, merge: bool) -> str:
+    """Applique les « . » et « .. ». Si `merge` est faux, un segment vide (« // ») compte comme un dossier."""
+    kept: list[str] = []
+    for segment in path.split("/")[1:]:
+        if segment == "..":
+            if kept:
+                kept.pop()
+        elif segment != "." and (segment or not merge):
+            kept.append(segment)
+    return "/" + "/".join(segment for segment in kept if segment)
