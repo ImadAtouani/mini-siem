@@ -90,6 +90,7 @@ class SensitivePathTest(unittest.TestCase):
                      "/x/..;/.env", "/.env;jsessionid=1",
                      "/.env/.", "/.git/;x/../config", "/.aws/;/../credentials", "/.git//../config",
                      "/.git/a%5cb/../config", "/.git/a%252fb/../config", "/.git\\config",
+                     "/%2eenv;a%2fb", "/%2egit/config;a%2fb", "/%252eenv;a%252fb", "/.git%5cconfig;a%2fb",
                      "/.env;/", "/.env ;x"):
             self.assertEqual(detect([web(path=path)])[0].severity, "critical", path)
         self.assertEqual(clean_paths("/a//b/././c"), ["/a/b/c"])

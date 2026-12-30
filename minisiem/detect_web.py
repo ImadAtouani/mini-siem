@@ -32,6 +32,7 @@ MAX_SAMPLES = 5       # exemples gardés par signe
 MAX_EXPOSED = 20
 MAX_TEXT = 200        # caractères gardés d'une URL
 MAX_DECODING = 5      # « %252e » : un point encodé deux fois
+MAX_FORMS = 100       # lectures examinées pour un même chemin
 
 # Fichiers qui ne devraient jamais être servis : une réponse 200 est grave, même sans scan
 SECRETS = re.compile(
@@ -193,18 +194,24 @@ def clean_paths(path: str) -> list[str]:
     """Formes simples d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env ».
 
     Les serveurs ne lisent pas tous un chemin de la même façon : nombre de décodages, « \\ » vu ou non
-    comme « / », paramètres « ;x=1 » retirés ou non (Java), « // » fusionnés ou non. On donne toutes ces
-    lectures : en choisir une seule laisserait passer les chemins construits pour les autres. Un chemin
-    ordinaire n'en a qu'une.
+    comme « / », paramètres « ;x=1 » retirés ou non (Java), « // » fusionnés ou non, et tout cela dans un
+    ordre variable. On donne toutes ces lectures : en choisir une seule laisserait passer les chemins
+    construits pour les autres. Un chemin ordinaire n'en a qu'une.
     """
-    forms = [path]
-    while len(forms) <= MAX_DECODING and (decoded := unquote(forms[-1])) != forms[-1]:
-        forms.append(decoded)
-    forms += [form.replace("\\", "/") for form in forms if "\\" in form]
-    forms += [re.sub(r";[^/]*", "", form) for form in forms if ";" in form]
-    forms = [form.lower().rstrip(" \0") for form in forms]
-    readings = [_resolve(form, merge=True) for form in forms]
-    readings += [_resolve(form, merge=False) for form in forms if "//" in form]
+    forms = {path: 0}   # forme -> nombre de décodages
+    waiting = deque(forms)
+    while waiting and len(forms) < MAX_FORMS:
+        form = waiting.popleft()
+        steps = [(form.replace("\\", "/"), forms[form]), (re.sub(r";[^/]*", "", form), forms[form])]
+        if forms[form] < MAX_DECODING:
+            steps.append((unquote(form), forms[form] + 1))
+        for new, decodings in steps:
+            if new not in forms:
+                forms[new] = decodings
+                waiting.append(new)
+    cleaned = [form.lower().rstrip(" \0") for form in forms]
+    readings = [_resolve(form, merge=True) for form in cleaned]
+    readings += [_resolve(form, merge=False) for form in cleaned if "//" in form]
     return list(dict.fromkeys(readings))
 
 
