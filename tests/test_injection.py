@@ -56,18 +56,25 @@ class InjectionTest(unittest.TestCase):
                              ("path_traversal", "../../x")):
             self.assertEqual(find_injections(f"/p?a=/*&q={attack}&b=*/"), [kind])
 
+    def test_comments_do_not_cross_parameters(self):
+        self.assertEqual(find_injections("/p?a=/*&id=1 union/**/select 1,2"), ["sqli"])
+        self.assertEqual(find_injections("/s?q=';alert/**/(1)//"), ["xss"])
+
     def test_excerpt_hides_other_parameters(self):
         self.assertEqual(excerpt("/p?password=abc&q=<script>&token=def"), "/p?q=<script>&[...]")
         self.assertEqual(excerpt("/../../x?token=abc"), "/../../x?[...]")
         self.assertEqual(excerpt("/p?q=<script>"), "/p?q=<script>")
-        # Attaque répartie sur deux paramètres : tout est montré, sauf les secrets
-        self.assertEqual(excerpt("/p?a=union&b=2&token=abc"), "/p?a=union&b=2&token=***")
+        # Attaque répartie sur deux paramètres : seuls les noms sont montrés
+        self.assertEqual(excerpt("/p?a=union&b=2&token=abc"), "/p?a=***&b=***&token=***")
+        # L'attaque vise le champ du mot de passe, ou une adresse qui contient un jeton
+        self.assertEqual(excerpt("/p?p%61ssword=abc' or 1=1"), "/p?p%61ssword=***")
+        self.assertEqual(excerpt("/p?u=javascript:x%26token%3Dabc"), "/p?u=***")
         self.assertNotIn("abc", excerpt("/p?" + "x=<script>&" * 200 + "token=abc"))
 
     def test_hostile_text_is_fast(self):
         start = time.perf_counter()
         for text in ("'", "/*", "/*!", "union ", "(select ", "' or ", "<", '" on', "../", "%25", "' ", "or 1",
-                     "or 'aaaaaaa", "%u0025", '" onaaa ', "& onaaa=", ".", "document."):
+                     "or 'aaaaaaa", "%u0025", "/*&", "&/**/", '" onaaa ', "& onaaa=", ".", "document."):
             find_injections(text * (200_000 // len(text)))
         self.assertLess(time.perf_counter() - start, 10)
 

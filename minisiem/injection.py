@@ -58,18 +58,28 @@ def find_injections(*texts: str) -> list[str]:
 
 
 def _search(text: str) -> tuple[str, ...]:
-    # Avec et sans les commentaires SQL : « ?a=/*&q=ATTAQUE&b=*/ » n'est un commentaire que pour nous,
-    # le serveur sépare les paramètres et exécute l'attaque
-    text = simplify(text)
-    variants = [text, _spaces(_without_comments(text))] if "/*" in text else [text]
+    variants = _variants(text)
     found = []
     if any(SQL_HINT.search(variant) and SQL.search(variant) for variant in variants):
         found.append(SQLI)
-    if _has_script(text):
+    if any(_has_script(variant) for variant in variants):
         found.append(XSS)
-    if FOLDERS.search(text):
+    if any(FOLDERS.search(variant) for variant in variants):
         found.append(TRAVERSAL)
     return tuple(found)
+
+
+def _variants(text: str) -> list[str]:
+    """Lectures possibles du texte, selon la façon dont les commentaires « /* ... */ » sont compris.
+
+    Le serveur sépare les paramètres avant de les donner à la base : un commentaire ne peut pas aller de
+    l'un à l'autre. Sans cela, « ?a=/*&id=1 union/**/select 1 » cacherait l'attaque.
+    """
+    simple = simplify(text)
+    if "/*" not in simple:
+        return [simple]
+    by_parameter = "&".join(_without_comments(simplify(parameter)) for parameter in text.split("&"))
+    return list(dict.fromkeys((simple, _spaces(_without_comments(simple)), _spaces(by_parameter))))
 
 
 _cached_search = lru_cache(maxsize=4096)(_search)   # les mêmes navigateurs et pages reviennent sans cesse
@@ -99,7 +109,8 @@ def _spaces(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
-SECRET_NAME = re.compile(r"pass|pwd|token|secret|session|sid|auth|key|jwt|code|mail|sig", re.IGNORECASE)
+SECRET_NAME = re.compile(r"pass|pwd|token|secret|session|sid|auth|key|jwt|code|mail|sig")
+NESTED_SECRET = re.compile(r"[?&;][^?&;=]{0,40}(?:" + SECRET_NAME.pattern + r")[^?&;=]{0,40}=")
 MAX_PARAMETERS = 100
 
 
@@ -107,20 +118,32 @@ def excerpt(url: str) -> str:
     """Adresse réduite aux paramètres qui contiennent l'attaque.
 
     Les autres peuvent contenir un mot de passe ou un jeton de session, qui n'ont rien à faire dans une
-    alerte. Si aucun paramètre n'est suspect à lui seul, ils sont gardés, sans la valeur des secrets.
+    alerte : ils sont retirés. Si l'attaque est répartie sur plusieurs, seuls les noms sont gardés.
     """
     path, mark, query = url.partition("?")
     if not mark:
         return url
     parameters = query.split("&")
+    kept = []
     if len(parameters) <= MAX_PARAMETERS:
-        kept = [parameter for parameter in parameters if find_injections(parameter)]
-        if kept or find_injections(path):
-            dropped = ["[...]"] if len(kept) < len(parameters) else []
-            return path + mark + "&".join(kept + dropped)
-    masked = [f"{name}=***" if equal and SECRET_NAME.search(name) else name + equal + value
-              for name, equal, value in (parameter.partition("=") for parameter in parameters)]
-    return path + mark + "&".join(masked)
+        kept = [_without_secret(parameter) for parameter in parameters if find_injections(parameter)]
+    if kept or find_injections(path):
+        dropped = ["[...]"] if len(kept) < len(parameters) else []
+        return path + mark + "&".join(kept + dropped)
+    return path + mark + "&".join(_hidden(parameter) for parameter in parameters)
+
+
+def _without_secret(parameter: str) -> str:
+    """L'attaque peut viser le champ du mot de passe lui-même, ou une adresse qui en contient un."""
+    name, _, value = parameter.partition("=")
+    if SECRET_NAME.search(simplify(name)) or NESTED_SECRET.search(simplify(value)):
+        return _hidden(parameter)
+    return parameter
+
+
+def _hidden(parameter: str) -> str:
+    name, equal, _ = parameter.partition("=")
+    return name + equal + "***" if equal else name
 
 
 def _without_comments(text: str) -> str:
