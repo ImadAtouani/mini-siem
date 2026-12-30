@@ -9,6 +9,7 @@ from pathlib import Path
 from minisiem import detect as dt
 from minisiem.__main__ import main
 from minisiem.events import Event
+from minisiem.tracker import CLEANUP_EVERY, source_key
 
 START = datetime(2026, 12, 29, 2, 0, tzinfo=timezone.utc)
 ATTACKER = "203.0.113.7"
@@ -83,7 +84,7 @@ class BruteForceTest(unittest.TestCase):
         incident, = dt.detect(ssh(i, ip=f"2001:db8:0:1::{i:x}") for i in range(10))
         self.assertEqual(incident.source, "2001:db8:0:1::/64")
         self.assertEqual(dt.detect(ssh(i, ip=f"2001:db8:0:{i:x}::1") for i in range(10)), [])
-        self.assertEqual(dt.source_key("fe80::1%eth0"), "fe80::/64")
+        self.assertEqual(source_key("fe80::1%eth0"), "fe80::/64")
 
     def test_unsure_addresses_are_counted_together(self):
         incident, = dt.detect(ssh(i, ip="") for i in range(10))
@@ -142,13 +143,13 @@ class MemoryTest(unittest.TestCase):
         detector = dt.LoginDetector()
         for _ in range(1000):
             detector.process(ssh(0, "invalid_user", user="x", method=""))
-        self.assertEqual(len(detector._sources[ATTACKER].recent), 1)
+        self.assertEqual(len(detector._sources.states[ATTACKER].recent), 1)
 
     def test_inactive_sources_are_forgotten(self):
         detector = dt.LoginDetector()
-        for i in range(dt.CLEANUP_EVERY * 2):
+        for i in range(CLEANUP_EVERY * 2):
             detector.process(ssh(i, ip=f"10.{i >> 16}.{i >> 8 & 255}.{i & 255}"))
-        self.assertLess(len(detector._sources), 700)
+        self.assertLess(len(detector._sources.states), 700)
 
 
 class DetectCommandTest(unittest.TestCase):

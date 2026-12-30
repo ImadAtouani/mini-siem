@@ -1,0 +1,178 @@
+"""Détection des attaques dans les logs d'accès web.
+
+Trois signes d'un scan sont recherchés, pour chaque source :
+- beaucoup de pages absentes différentes : l'attaquant devine des adresses ;
+- des chemins sensibles : fichiers de secrets (/.env, /.git/config) ou interfaces d'administration ;
+- un outil d'attaque qui donne son nom dans l'en-tête User-Agent.
+
+Comme pour SSH, une source ne donne qu'un incident tant qu'elle continue.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter, deque
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from urllib.parse import unquote
+
+from .events import REQUEST, Event
+from .tracker import CRITICAL, MEDIUM, SourceTracker, source_key
+
+WEB_SCAN = "web_scan"
+
+# Signes relevés sur une requête
+NOT_FOUND, SENSITIVE, TOOL = "not_found", "sensitive_path", "tool"
+
+MAX_SAMPLES = 5       # exemples gardés par signe
+MAX_EXPOSED = 20
+MAX_TEXT = 200        # caractères gardés d'une URL
+MAX_DECODING = 5      # « %252e » : un point encodé deux fois
+
+# Fichiers qui ne devraient jamais être servis : une réponse 200 est grave, même sans scan
+SECRETS = re.compile(
+    r"/(?:\.env(?:[._-][\w.-]{1,30})?|\.git(?:/(?:config|head|index|logs/.{1,60}))?|\.svn/(?:entries|wc\.db)"
+    r"|\.aws/(?:credentials|config)|\.ssh/[\w.-]{1,40}|id_(?:rsa|dsa|ecdsa|ed25519)|\.htpasswd|\.npmrc"
+    r"|\.docker/config\.json|wp-config\.php[._~-][\w.~-]{0,30}|(?:config|settings)\.php\.(?:bak|old|save)"
+    r"|[\w-]{1,60}\.sql(?:\.gz|\.zip)?|(?:backup|site|www|dump|db|database)\.(?:zip|tar|tar\.gz|tgz|rar|7z)"
+    r"|actuator/(?:env|heapdump)|credentials\.json|web\.config)/?\Z")
+# Pages normales sur certains sites : suspectes seulement si elles n'existent pas sur celui-ci
+PANELS = re.compile(
+    r"/(?:wp-login\.php|wp-admin|wp-includes|xmlrpc\.php|phpmyadmin|pma|adminer(?:\.php)?|administrator"
+    r"|manager/html|cgi-bin|phpinfo\.php|info\.php|shell\.php|vendor/phpunit|solr/admin|hnap1|boaform"
+    r"|_ignition|telescope|actuator|server-status|console/login)(?:/|\Z)")
+TOOLS = re.compile(
+    r"\b(sqlmap|nikto|nmap scripting engine|masscan|zgrab|gobuster|dirbuster|dirb|feroxbuster|ffuf"
+    r"|fuzz faster u fool|wfuzz|wpscan|nuclei|acunetix|nessus|openvas|netsparker|arachni|whatweb|hydra"
+    r"|havij|jorgee|commix|xsstrike)\b", re.IGNORECASE)
+
+
+@dataclass
+class WebIncident:
+    source: str
+    first: datetime
+    last: datetime
+    requests: int = 0                                          # requêtes suspectes
+    findings: Counter[str] = field(default_factory=Counter)    # signe -> requêtes
+    samples: dict[str, list[str]] = field(default_factory=dict)
+    tools: list[str] = field(default_factory=list)
+    exposed: list[str] = field(default_factory=list)           # fichiers sensibles que le serveur a donnés
+
+    @property
+    def rule(self) -> str:
+        return WEB_SCAN
+
+    @property
+    def severity(self) -> str:
+        return CRITICAL if self.exposed else MEDIUM
+
+    def add(self, request: _Request) -> None:
+        self.first, self.last = min(self.first, request.time), max(self.last, request.time)
+        self.requests += 1
+        for sign in request.signs:
+            self.findings[sign] += 1
+            samples = self.samples.setdefault(sign, [])
+            if len(samples) < MAX_SAMPLES and request.path not in samples:
+                samples.append(request.path)
+        if request.tool and request.tool not in self.tools:
+            self.tools.append(request.tool)
+        if request.exposed and request.path not in self.exposed and len(self.exposed) < MAX_EXPOSED:
+            self.exposed.append(request.path)
+
+    def to_dict(self) -> dict:
+        return {
+            "rule": self.rule, "severity": self.severity, "source": self.source,
+            "first": self.first.isoformat(), "last": self.last.isoformat(), "requests": self.requests,
+            "findings": dict(self.findings), "samples": self.samples, "tools": self.tools,
+            "exposed": self.exposed,
+        }
+
+
+@dataclass(frozen=True)
+class _Request:
+    """Requête suspecte, réduite à ce que l'incident doit retenir."""
+    time: datetime
+    path: str               # raccourci, pour l'affichage
+    signs: tuple[str, ...]
+    identity: int           # du chemin complet : deux longs chemins peuvent commencer pareil
+    tool: str = ""
+    exposed: bool = False
+
+
+@dataclass
+class _Source:
+    last: datetime
+    recent: deque[_Request] = field(default_factory=deque)
+    incident: WebIncident | None = None
+
+
+class WebDetector:
+    """`process` pour chaque événement ; `incidents` contient tout ce qui a été trouvé jusque-là."""
+
+    def __init__(self, not_found: int = 20, sensitive: int = 3,
+                 window: timedelta = timedelta(minutes=10)) -> None:
+        self.limits = {NOT_FOUND: not_found, SENSITIVE: sensitive}   # chemins différents dans la fenêtre
+        self.window = window
+        self.incidents: list[WebIncident] = []
+        self._sources = SourceTracker(window, _Source)
+
+    def process(self, event: Event) -> None:
+        if event.action != REQUEST:
+            return
+        request = inspect(event)
+        if request is None:
+            return
+        key = source_key(event.ip)
+        source = self._sources.get(key, event.time)
+        source.last = max(source.last, event.time)
+        if source.incident:
+            source.incident.add(request)
+            return
+        # Une entrée par chemin : redemander cent fois la même image absente n'est pas un scan
+        recent = source.recent = deque(
+            old for old in source.recent
+            if old.time >= event.time - self.window and old.identity != request.identity)
+        recent.append(request)
+        if request.tool or request.exposed or any(
+                sum(sign in old.signs for old in recent) >= limit for sign, limit in self.limits.items()):
+            source.incident = WebIncident(key, event.time, event.time)
+            for old in recent:
+                source.incident.add(old)
+            recent.clear()
+            self.incidents.append(source.incident)
+
+
+def inspect(event: Event) -> _Request | None:
+    """Signes suspects de la requête, ou None si elle est ordinaire."""
+    raw_path = event.path.partition("?")[0]
+    path = clean_path(raw_path)
+    signs = []
+    secret = SECRETS.search(path) is not None
+    if secret or (event.status == 404 and PANELS.search(path)):
+        signs.append(SENSITIVE)
+    if event.status == 404:
+        signs.append(NOT_FOUND)
+    tool = TOOLS.search(event.agent)
+    if tool:
+        signs.append(TOOL)
+    if not signs:
+        return None
+    return _Request(event.time, raw_path[:MAX_TEXT], tuple(signs), identity=hash(raw_path),
+                    tool=tool[1].lower() if tool else "",
+                    exposed=secret and event.status in (200, 206) and event.size > 0)
+
+
+def decode(text: str) -> str:
+    """Retire les encodages « %xx », même imbriqués."""
+    for _ in range(MAX_DECODING):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def clean_path(path: str) -> str:
+    """Forme simple d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env »."""
+    path = decode(path).replace("\\", "/").lower()
+    return re.sub(r"/(?:\.?/)+", "/", path).rstrip(" \0")

@@ -12,25 +12,20 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
 from . import __version__
-from .detect import (
-    ACCOUNT_ENUMERATION,
-    BRUTE_FORCE,
-    CRITICAL,
-    HIGH,
-    MAX_ACCOUNTS,
-    PASSWORD_SPRAYING,
-    Incident,
-    detect,
-)
+from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, MAX_ACCOUNTS, PASSWORD_SPRAYING, Incident
+from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_SCAN, WebIncident
 from .display import safe
+from .engine import Engine
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
 from .reader import LogError, ReadStats, read_events
+from .tracker import CRITICAL, HIGH, MEDIUM
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
           INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
 RULES = {BRUTE_FORCE: "Brute-force SSH", PASSWORD_SPRAYING: "Password spraying SSH",
-         ACCOUNT_ENUMERATION: "Recherche de comptes SSH"}
-SEVERITIES = {HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
+         ACCOUNT_ENUMERATION: "Recherche de comptes SSH", WEB_SCAN: "Scan web"}
+SIGNS = {NOT_FOUND: "pages absentes", SENSITIVE: "chemins sensibles", TOOL: "outil d'attaque"}
+SEVERITIES = {MEDIUM: "MOYENNE", HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
 TOP = 5
 
 
@@ -103,8 +98,10 @@ def cmd_detect(args: argparse.Namespace) -> int:
 
     # Chaque fichier est déjà dans l'ordre : on les fusionne par date, sans les charger en mémoire
     streams = [events(path, stats) for path, stats in zip(args.files, all_stats, strict=True)]
-    incidents = detect(heapq.merge(*streams, key=lambda event: event.time))
-    incidents.sort(key=lambda incident: (incident.severity != CRITICAL, incident.first))
+    engine = Engine()
+    for event in heapq.merge(*streams, key=lambda event: event.time):
+        engine.process(event)
+    incidents = engine.incidents
 
     summary = sys.stderr if args.json else sys.stdout
     for path, stats in zip(args.files, all_stats, strict=True):
@@ -118,10 +115,30 @@ def cmd_detect(args: argparse.Namespace) -> int:
     return 2 if failed else 1 if incidents else 0
 
 
-def print_incident(incident: Incident) -> None:
+def print_incident(incident: Incident | WebIncident) -> None:
     print(f"\n[{SEVERITIES[incident.severity]}] {RULES[incident.rule]} depuis "
           f"{safe(incident.source) or 'une adresse inconnue (lignes piégées)'}")
     print(f"  du {incident.first:%Y-%m-%d %H:%M:%S} au {incident.last:%Y-%m-%d %H:%M:%S} (UTC)")
+    if isinstance(incident, WebIncident):
+        print_web_details(incident)
+    else:
+        print_login_details(incident)
+
+
+def print_web_details(incident: WebIncident) -> None:
+    signs = ", ".join(f"{SIGNS[sign]} ({count})" for sign, count in incident.findings.most_common())
+    print(f"  {incident.requests} requête(s) suspecte(s) : {signs}")
+    if incident.tools:
+        print(f"  outil(s) : {safe(', '.join(incident.tools))}")
+    for sign, paths in incident.samples.items():
+        if sign != TOOL:
+            print(f"  exemples, {SIGNS[sign]} : {safe('  '.join(paths))}")
+    if incident.exposed:
+        print(f"  fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}. "
+              "À vérifier tout de suite.")
+
+
+def print_login_details(incident: Incident) -> None:
     top = ", ".join(f"{account_name(user)} ({count})" for user, count in incident.accounts.most_common(TOP))
     more = ", ..." if len(incident.accounts) > TOP else ""
     least = "au moins " if len(incident.accounts) >= MAX_ACCOUNTS else ""
