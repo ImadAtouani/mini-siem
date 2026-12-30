@@ -79,8 +79,11 @@ def _variants(text: str) -> list[str]:
     simple = simplify(text)
     if "/*" not in simple:
         return [simple]
-    separated = ["&".join(_without_comments(simplify(part)) for part in re.split(separators, text))
-                 for separators in ("[?&]", "[?&=]")]
+    path, _, query = text.partition("?")
+    parameters = [path, *query.split("&")]
+    names_and_values = [part for parameter in parameters for part in parameter.partition("=")[::2]]
+    separated = ["&".join(_without_comments(simplify(part)) for part in parts)
+                 for parts in (parameters, names_and_values)]
     return list(dict.fromkeys(_spaces(form) for form in (simple, _without_comments(simple), *separated)))
 
 

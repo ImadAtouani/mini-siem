@@ -58,8 +58,10 @@ class InjectionTest(unittest.TestCase):
 
     def test_comments_do_not_cross_parameters(self):
         self.assertEqual(find_injections("/p?a=/*&id=1 union/**/select 1,2"), ["sqli"])
-        self.assertEqual(find_injections("/p/*?id=1 union/**/select 1,2"), ["sqli"])
-        self.assertEqual(find_injections("/p?a/*=1 union/**/select 1,2"), ["sqli"])
+        for query in ("/*?id=1 union/**/select 1", "?a/*=1 union/**/select 1",
+                      "?a=/*&id=1 union/*?*/select 1",
+                      "?a/*=1 union/*=*/select 1", "?a=/*&id=1 union/*=*/select 1"):
+            self.assertEqual(find_injections("/p" + query), ["sqli"], query)
         self.assertEqual(find_injections("/s?q=';alert/**/(1)//"), ["xss"])
 
     def test_excerpt_hides_other_parameters(self):
