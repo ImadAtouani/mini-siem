@@ -89,6 +89,7 @@ class SensitivePathTest(unittest.TestCase):
                      "/.git/x/../config", "/.git/x/%2e%2e/config", "/.env#x",
                      "/x/..;/.env", "/.env;jsessionid=1",
                      "/.env/.", "/.git/;x/../config", "/.aws/;/../credentials", "/.git//../config",
+                     "/.git/a%5cb/../config", "/.git/a%252fb/../config", "/.git\\config",
                      "/.env;/", "/.env ;x"):
             self.assertEqual(detect([web(path=path)])[0].severity, "critical", path)
         self.assertEqual(clean_paths("/a//b/././c"), ["/a/b/c"])
@@ -143,7 +144,8 @@ class RobustnessTest(unittest.TestCase):
     def test_hostile_text_is_fast(self):
         start = time.perf_counter()
         for text in ("/" * 200_000, "/." * 100_000, "/.env." * 40_000, "%25" * 80_000, "/a" * 100_000,
-                     "/" + "a-" * 100_000, "/.git/logs/" * 20_000):
+                     "/" + "a-" * 100_000, "/.git/logs/" * 20_000,
+                     "/%25255c;" * 20_000, "//;\\" * 50_000):
             detect([web(path=text, status=404, agent=text)])
         self.assertLess(time.perf_counter() - start, 5)
 

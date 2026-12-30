@@ -189,27 +189,23 @@ def shorten(text: str) -> str:
     return text if len(text) <= MAX_TEXT else text[:60] + "[...]" + text[-(MAX_TEXT - 65):]
 
 
-def decode(text: str) -> str:
-    """Retire les encodages « %xx », même imbriqués."""
-    for _ in range(MAX_DECODING):
-        decoded = unquote(text)
-        if decoded == text:
-            break
-        text = decoded
-    return text
-
-
 def clean_paths(path: str) -> list[str]:
     """Formes simples d'un chemin : « //%2Eenv » et « /./.ENV » désignent souvent le fichier « /.env ».
 
-    Les serveurs ne lisent pas tous un chemin de la même façon : certains fusionnent les « // », et les
-    serveurs Java retirent les paramètres « ;x=1 ». On donne toutes les lectures plausibles : en choisir
-    une seule laisserait passer les chemins construits pour les autres.
+    Les serveurs ne lisent pas tous un chemin de la même façon : nombre de décodages, « \\ » vu ou non
+    comme « / », paramètres « ;x=1 » retirés ou non (Java), « // » fusionnés ou non. On donne toutes ces
+    lectures : en choisir une seule laisserait passer les chemins construits pour les autres. Un chemin
+    ordinaire n'en a qu'une.
     """
-    path = decode(path).replace("\\", "/").lower().rstrip(" \0")
-    without_parameters = re.sub(r";[^/]*", "", path).rstrip(" \0")
-    return list(dict.fromkeys(_resolve(form, merge) for form in dict.fromkeys((path, without_parameters))
-                              for merge in (True, False)))
+    forms = [path]
+    while len(forms) <= MAX_DECODING and (decoded := unquote(forms[-1])) != forms[-1]:
+        forms.append(decoded)
+    forms += [form.replace("\\", "/") for form in forms if "\\" in form]
+    forms += [re.sub(r";[^/]*", "", form) for form in forms if ";" in form]
+    forms = [form.lower().rstrip(" \0") for form in forms]
+    readings = [_resolve(form, merge=True) for form in forms]
+    readings += [_resolve(form, merge=False) for form in forms if "//" in form]
+    return list(dict.fromkeys(readings))
 
 
 def _resolve(path: str, merge: bool) -> str:
