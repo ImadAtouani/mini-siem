@@ -135,7 +135,7 @@ def cmd_detect(args: argparse.Namespace) -> int:
 
 def print_alert(alert: Alert) -> None:
     incident = alert.incident
-    print(f"\n[{SEVERITIES[alert.severity]}] {RULES[incident.rule]} depuis "
+    print(f"\n[{SEVERITIES[alert.severity]}] {RULES[alert.rule]} depuis "
           f"{safe(incident.source) or 'une adresse inconnue (lignes piégées)'}")
     print(f"  du {incident.first:%Y-%m-%d %H:%M:%S} au {incident.last:%Y-%m-%d %H:%M:%S} (UTC)")
     if isinstance(incident, Campaign):

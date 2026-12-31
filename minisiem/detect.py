@@ -42,6 +42,7 @@ class Incident:
     accounts: Counter[str] = field(default_factory=Counter)   # compte visé -> échecs
     compromised: list[str] = field(default_factory=list)      # comptes ouverts pendant l'attaque
     many_accounts: int = SPRAYING_ACCOUNTS                    # à partir d'ici, c'est du password spraying
+    many_failures: int = 10                                   # à partir d'ici, c'est du brute-force
 
     @property
     def rule(self) -> str:
@@ -54,6 +55,17 @@ class Incident:
                                         and self.failures <= SPRAYING_AVERAGE * accounts):
             return PASSWORD_SPRAYING
         return BRUTE_FORCE
+
+    @property
+    def matched_rules(self) -> set[str]:
+        """Toutes les règles dont le seuil est atteint. `rule` n'en donne qu'une, que l'attaquant peut
+        influencer : elle ne doit pas décider seule si l'alerte est masquée."""
+        matched = {self.rule}
+        if self.failures >= self.many_failures:
+            matched.add(BRUTE_FORCE)
+        if self.failures and len(self.accounts) >= self.many_accounts:
+            matched.add(PASSWORD_SPRAYING)
+        return matched
 
     @property
     def severity(self) -> str:
@@ -127,7 +139,8 @@ class LoginDetector:
             recent.popleft()
         if (sum(count for _, _, count in recent) >= self.failures
                 or len({name for _, name, _ in recent}) >= self.accounts):
-            source.incident = Incident(key, time, time, many_accounts=self.accounts)
+            source.incident = Incident(key, time, time, many_accounts=self.accounts,
+                                       many_failures=self.failures)
             for attempt in recent:
                 source.incident.add(*attempt)
             source.incident.compromised = [name for name, success in source.successes.items()

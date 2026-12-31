@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from functools import lru_cache
 
-from .correlation import MULTI_VECTOR, Campaign, LoginCorrelator, correlate
+from .correlation import Campaign, LoginCorrelator, correlate
 from .detect import Incident, LoginDetector
 from .detect_web import WebDetector, WebIncident
 from .events import Event
@@ -22,11 +22,13 @@ ORDER = (CRITICAL, HIGH, MEDIUM)
 class Alert:
     """Incident tel qu'il est présenté, une fois les règles appliquées."""
     incident: Incident | WebIncident | Campaign
+    rule: str
     severity: str
     techniques: list[str]   # MITRE ATT&CK
 
     def to_dict(self) -> dict:
-        return {**self.incident.to_dict(), "severity": self.severity, "techniques": self.techniques}
+        return {**self.incident.to_dict(), "rule": self.rule, "severity": self.severity,
+                "techniques": self.techniques}
 
 
 class Engine:
@@ -66,16 +68,23 @@ class Engine:
         return [*self.logins.incidents, *self.web.incidents]
 
     def _alert(self, incident: Incident | WebIncident | Campaign) -> Alert:
-        severity = incident.severity
-        if severity != CRITICAL and incident.rule != MULTI_VECTOR:
-            severity = self.rules.severity[incident.rule]
-        return Alert(incident, severity, techniques(incident))
+        rule, severity = incident.rule, incident.severity
+        if not isinstance(incident, Campaign) and severity != CRITICAL:
+            active = self._active_rules(incident)
+            # La plus grave des règles actives ; à égalité, celle qui décrit le mieux l'attaque
+            severity = min((self.rules.severity[name] for name in active), key=ORDER.index)
+            if rule not in active:
+                rule = min(active, key=lambda name: (ORDER.index(self.rules.severity[name]), name))
+        return Alert(incident, rule, severity, techniques(incident))
+
+    def _active_rules(self, incident: Incident | WebIncident) -> set[str]:
+        return incident.matched_rules - set(self.rules.disabled)
 
     def _hidden(self, incident: Incident | WebIncident) -> bool:
         # Une attaque qui a abouti est toujours montrée, même si sa règle est désactivée
         succeeded = incident.severity == CRITICAL or (
             isinstance(incident, WebIncident) and self.correlator.logins(incident))
-        return incident.rule in self.rules.disabled and not succeeded
+        return not self._active_rules(incident) and not succeeded
 
     def _check_trusted(self, ip: str) -> bool:
         if not ip:

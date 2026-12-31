@@ -84,6 +84,28 @@ class EngineTest(unittest.TestCase):
         engine = run(BRUTE_FORCE, disabled=["brute_force"])
         self.assertEqual((engine.alerts, engine.hidden), ([], 1))
 
+    def test_attack_shaped_like_a_disabled_rule_is_shown(self):
+        # 40 échecs sur 20 comptes : du password spraying par son nom, mais aussi du brute-force
+        events = [ssh(i, user=f"u{i % 20}") for i in range(40)]
+        alert, = run(events, disabled=["password_spraying"], severity={"brute_force": "medium"}).alerts
+        self.assertEqual((alert.incident.rule, alert.rule, alert.severity, alert.to_dict()["rule"]),
+                         ("password_spraying", "brute_force", "medium", "brute_force"))
+        # Un gros scan avec une injection au milieu
+        scan = [web(i, f"/p{i}", 404) for i in range(20)]
+        alert, = run([*scan, web(30, "/?q=<script>")], disabled=["web_injection"]).alerts
+        self.assertEqual((alert.rule, alert.severity), ("web_scan", "medium"))
+        alert, = run([web(0, agent="nikto"), web(1, "/?q=<script>")], disabled=["web_scan"]).alerts
+        self.assertEqual(alert.rule, "web_injection")
+        # Tout ce qui a été atteint est désactivé
+        self.assertEqual(run([web(path="/?q=<script>")], disabled=["web_injection"]).hidden, 1)
+        self.assertEqual(run(events, disabled=["password_spraying", "brute_force"]).hidden, 1)
+
+    def test_highest_severity_of_the_matched_rules(self):
+        scan = [web(i, f"/p{i}", 404) for i in range(20)]
+        alert, = run([*scan, web(30, "/?q=<script>")],
+                     severity={"web_injection": "medium", "web_scan": "high"}).alerts
+        self.assertEqual((alert.rule, alert.severity), ("web_injection", "high"))
+
     def test_successful_attack_is_never_hidden_nor_lowered(self):
         settings = {"disabled": ["brute_force", "web_scan"],
                     "severity": {"brute_force": "medium", "web_scan": "medium"}}

@@ -129,7 +129,7 @@ minisiem detect --rules regles.json /var/log/auth.log /var/log/nginx/access.log
 
 Un réglage absent garde sa valeur par défaut. Un réglage inconnu ou incorrect arrête le programme : une faute de frappe ignorée en silence laisserait croire qu'une règle est active.
 
-**Une attaque qui a abouti n'est jamais masquée** : une alerte critique reste affichée même si sa règle est désactivée. Le nombre d'alertes masquées et d'événements ignorés est toujours indiqué.
+**Une attaque qui a abouti n'est jamais masquée** : une alerte critique reste affichée même si sa règle est désactivée. De même, une attaque qui atteint le seuil d'une autre règle, encore active, reste affichée : l'attaquant ne peut pas se cacher en donnant à son attaque la forme d'une règle désactivée. Le nombre d'alertes masquées et d'événements ignorés est toujours indiqué.
 
 ### MITRE ATT&CK
 

@@ -63,10 +63,20 @@ class WebIncident:
     tools: list[str] = field(default_factory=list)
     exposed: list[str] = field(default_factory=list)           # fichiers sensibles que le serveur a donnés
     exposed_more: int = 0                                      # réponses au-delà de MAX_EXPOSED fichiers
+    limits: dict[str, int] = field(default_factory=dict)       # seuils d'un scan : signe -> requêtes
 
     @property
     def rule(self) -> str:
         return WEB_INJECTION if self._injected else WEB_SCAN
+
+    @property
+    def matched_rules(self) -> set[str]:
+        """Toutes les règles dont le seuil est atteint : une injection ajoutée à un scan change le nom de
+        l'alerte, mais le scan reste un scan."""
+        matched = {self.rule}
+        if self.tools or any(self.findings[sign] >= limit for sign, limit in self.limits.items()):
+            matched.add(WEB_SCAN)
+        return matched
 
     @property
     def _injected(self) -> bool:
@@ -148,7 +158,7 @@ class WebDetector:
         recent.append(request)
         if request.tool or request.exposed or any(sign in INJECTIONS for sign in request.signs) or any(
                 sum(sign in old.signs for old in recent) >= limit for sign, limit in self.limits.items()):
-            source.incident = WebIncident(key, event.time, event.time)
+            source.incident = WebIncident(key, event.time, event.time, limits=self.limits)
             for old in recent:
                 source.incident.add(old)
             recent.clear()
