@@ -52,6 +52,7 @@ minisiem detect /var/log/auth.log /var/log/nginx/access.log
   du 2026-12-29 02:00:00 au 2026-12-29 02:04:06 (UTC)
   42 échec(s) sur 3 compte(s) : root (30), admin (10), test (2)
   connexion réussie pendant l'attaque : root. Compte peut-être compromis, à vérifier.
+  MITRE ATT&CK : T1078 Valid Accounts, T1110.001 Brute Force: Password Guessing
 
 [CRITIQUE] Scan web depuis 198.51.100.9
   du 2026-12-30 09:12:00 au 2026-12-30 09:12:27 (UTC)
@@ -59,6 +60,7 @@ minisiem detect /var/log/auth.log /var/log/nginx/access.log
   exemples, chemins sensibles : /.env  /.git/config  /wp-login.php  /phpmyadmin/
   exemples, pages absentes : /.git/config  /wp-login.php  /phpmyadmin/  /admin  /old
   fichier sensible donné par le serveur : /.env. À vérifier tout de suite.
+  MITRE ATT&CK : T1552.001 Unsecured Credentials: Credentials In Files, T1595.003 Active Scanning: Wordlist Scanning
 
 [ÉLEVÉE] Attaque web depuis 192.0.2.44
   du 2026-12-30 09:13:00 au 2026-12-30 09:13:05 (UTC)
@@ -66,6 +68,7 @@ minisiem detect /var/log/auth.log /var/log/nginx/access.log
   exemples, injection SQL : /produit?id=1%27%20UNION/**/SELECT%201,2--%20
   exemples, XSS : /recherche?q=%3Cscript%3Ex%3C/script%3E
   exemples, remontée de dossiers : /img?f=../../../../etc/passwd
+  MITRE ATT&CK : T1189 Drive-by Compromise, T1190 Exploit Public-Facing Application
 
 3 alerte(s)
 ```
@@ -92,11 +95,48 @@ Elle devient **critique** si cette source réussit à se connecter pendant l'att
 | Injection SQL, XSS ou remontée de dossiers (`../../etc/passwd`) dans l'adresse, le referer ou le navigateur | 1 requête |
 | Fichier de secrets **réellement donné** par le serveur (code 200) | 1 requête, alerte **critique** |
 
+### Régler la détection
+
+```bash
+minisiem rules > regles.json                      # réglages par défaut, à modifier
+minisiem detect --rules regles.json /var/log/auth.log /var/log/nginx/access.log
+```
+
+| Réglage | Rôle |
+|---|---|
+| `window_minutes` | durée de la fenêtre d'observation (10) |
+| `ssh.failures`, `ssh.accounts` | échecs (10) et comptes différents (5) avant une alerte |
+| `web.not_found`, `web.sensitive_paths` | pages absentes (20) et chemins sensibles (3) différents avant une alerte |
+| `severity` | gravité de chaque règle : `medium` ou `high` |
+| `disabled` | règles à ne pas afficher, par exemple `["web_scan"]` |
+| `trusted` | adresses ou réseaux à ignorer : supervision, scanner interne... |
+
+Un réglage absent garde sa valeur par défaut. Un réglage inconnu ou incorrect arrête le programme : une faute de frappe ignorée en silence laisserait croire qu'une règle est active.
+
+**Une attaque qui a abouti n'est jamais masquée** : une alerte critique reste affichée même si sa règle est désactivée. Le nombre d'alertes masquées et d'événements ignorés est toujours indiqué.
+
+### MITRE ATT&CK
+
+Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack.mitre.org), le catalogue commun des techniques d'attaque :
+
+| Observation | Technique |
+|---|---|
+| Brute-force SSH | T1110.001 Password Guessing |
+| Password spraying SSH | T1110.003 Password Spraying |
+| Recherche de comptes SSH | T1589 Gather Victim Identity Information |
+| Connexion réussie pendant l'attaque | T1078 Valid Accounts |
+| Pages absentes, chemins sensibles | T1595.003 Wordlist Scanning |
+| Outil d'attaque | T1595.002 Vulnerability Scanning |
+| Injection SQL, remontée de dossiers | T1190 Exploit Public-Facing Application |
+| XSS | T1189 Drive-by Compromise |
+| Fichier de secrets donné par le serveur | T1552.001 Credentials In Files |
+
 ### Options
 
 | Option | Rôle |
 |---|---|
 | `--json` | écrit les événements (`parse`) ou les alertes (`detect`) en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
+| `--rules regles.json` | réglages de la détection (`detect` seulement) |
 | `--year 2025` | année des dernières lignes, si le log n'en contient pas |
 | `--utc-offset=-05:00` | fuseau du serveur, si le log n'en contient pas |
 
@@ -157,7 +197,8 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Détection du password spraying
 - [x] Détection des scans web et des outils d'attaque
 - [x] Détection des injections SQL, XSS et remontées de dossiers
-- [ ] Règles configurables, gravité, MITRE ATT&CK, corrélation SSH et web
+- [x] Règles configurables, gravité, MITRE ATT&CK
+- [ ] Corrélation des attaques SSH et web
 - [ ] Alertes en base SQLite, export, suivi en temps réel
 - [ ] Application Windows avec tableau de bord
 - [ ] Version 1.0.0 avec un `.exe` Windows

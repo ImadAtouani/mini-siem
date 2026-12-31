@@ -11,14 +11,16 @@ from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
-from . import __version__
+from . import __version__, mitre
 from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, MAX_ACCOUNTS, PASSWORD_SPRAYING, Incident
 from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_INJECTION, WEB_SCAN, WebIncident
 from .display import safe
-from .engine import Engine
+from .engine import Alert, Engine
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
 from .injection import SQLI, TRAVERSAL, XSS
 from .reader import LogError, ReadStats, read_events
+from .rules import Rules, RulesError
+from .rules import load as load_rules
 from .tracker import CRITICAL, HIGH, MEDIUM
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
@@ -88,7 +90,17 @@ def cmd_parse(args: argparse.Namespace) -> int:
     return code
 
 
+def cmd_rules(_args: argparse.Namespace) -> int:
+    print(json.dumps(Rules().to_dict(), indent=2))
+    return 0
+
+
 def cmd_detect(args: argparse.Namespace) -> int:
+    try:  # avant de lire les logs : une erreur de réglage se voit tout de suite
+        engine = Engine(load_rules(args.rules) if args.rules else None)
+    except RulesError as exc:
+        print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
+        return 2
     failed: list[str] = []
     all_stats = [ReadStats() for _ in args.files]
 
@@ -101,31 +113,36 @@ def cmd_detect(args: argparse.Namespace) -> int:
 
     # Chaque fichier est déjà dans l'ordre : on les fusionne par date, sans les charger en mémoire
     streams = [events(path, stats) for path, stats in zip(args.files, all_stats, strict=True)]
-    engine = Engine()
     for event in heapq.merge(*streams, key=lambda event: event.time):
         engine.process(event)
-    incidents = engine.incidents
+    alerts = engine.alerts
 
     summary = sys.stderr if args.json else sys.stdout
     for path, stats in zip(args.files, all_stats, strict=True):
         print_stats(path, stats, summary)
-    for incident in incidents:
+    if engine.trusted_events:
+        print(f"{engine.trusted_events} événement(s) ignoré(s), venus de sources de confiance", file=summary)
+    for alert in alerts:
         if args.json:
-            print(json.dumps(incident.to_dict()))
+            print(json.dumps(alert.to_dict()))
         else:
-            print_incident(incident)
-    print(f"\n{len(incidents)} alerte(s)", file=summary)
-    return 2 if failed else 1 if incidents else 0
+            print_alert(alert)
+    hidden = f", {engine.hidden} masquée(s) par les règles" if engine.hidden else ""
+    print(f"\n{len(alerts)} alerte(s){hidden}", file=summary)
+    return 2 if failed else 1 if alerts else 0
 
 
-def print_incident(incident: Incident | WebIncident) -> None:
-    print(f"\n[{SEVERITIES[incident.severity]}] {RULES[incident.rule]} depuis "
+def print_alert(alert: Alert) -> None:
+    incident = alert.incident
+    print(f"\n[{SEVERITIES[alert.severity]}] {RULES[incident.rule]} depuis "
           f"{safe(incident.source) or 'une adresse inconnue (lignes piégées)'}")
     print(f"  du {incident.first:%Y-%m-%d %H:%M:%S} au {incident.last:%Y-%m-%d %H:%M:%S} (UTC)")
     if isinstance(incident, WebIncident):
         print_web_details(incident)
     else:
         print_login_details(incident)
+    names = ", ".join(f"{technique} {mitre.NAMES[technique]}" for technique in alert.techniques)
+    print(f"  MITRE ATT&CK : {names}")
 
 
 def print_web_details(incident: WebIncident) -> None:
@@ -174,6 +191,10 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--utc-offset", type=utc_offset, metavar="±HH:MM",
                              help="fuseau du serveur, si le log n'en contient pas, par exemple "
                                   "--utc-offset=-05:00 (par défaut : celui de cette machine)")
+    detect_command.add_argument("--rules", metavar="FICHIER",
+                                help="réglages de la détection, en JSON (modèle : minisiem rules)")
+    rules = commands.add_parser("rules", help="afficher les réglages par défaut, à copier dans un fichier")
+    rules.set_defaults(run=cmd_rules)
     parse.set_defaults(run=cmd_parse)
     detect_command.set_defaults(run=cmd_detect)
     return parser
