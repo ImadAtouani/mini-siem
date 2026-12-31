@@ -90,6 +90,14 @@ class EngineTest(unittest.TestCase):
         alert, = run(events, disabled=["password_spraying"], severity={"brute_force": "medium"}).alerts
         self.assertEqual((alert.incident.rule, alert.rule, alert.severity, alert.to_dict()["rule"]),
                          ("password_spraying", "brute_force", "medium", "brute_force"))
+        # Une recherche de comptes, avec un seul essai de mot de passe pour changer son nom
+        search = [ssh(i, "invalid_user", user=f"u{i}") for i in range(8)]
+        alert, = run([*search, ssh(9)], disabled=["password_spraying"]).alerts
+        self.assertEqual((alert.incident.rule, alert.rule), ("password_spraying", "account_enumeration"))
+        # Mais un vrai password spraying sur des comptes inexistants n'est pas une recherche de comptes
+        spraying = [event for i in range(8) for event in
+                    (ssh(i, "invalid_user", user=f"u{i}"), ssh(i, user=f"u{i}"))]
+        self.assertEqual(run(spraying, disabled=["password_spraying"]).hidden, 1)
         # Un gros scan avec une injection au milieu
         scan = [web(i, f"/p{i}", 404) for i in range(20)]
         alert, = run([*scan, web(30, "/?q=<script>")], disabled=["web_injection"]).alerts

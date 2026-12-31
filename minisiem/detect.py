@@ -65,6 +65,9 @@ class Incident:
             matched.add(BRUTE_FORCE)
         if self.failures and len(self.accounts) >= self.many_accounts:
             matched.add(PASSWORD_SPRAYING)
+        # Comptes cherchés sans essayer de mot de passe : un seul vrai essai ailleurs n'y change rien
+        if sum(not attempts for attempts in self.accounts.values()) >= self.many_accounts:
+            matched.add(ACCOUNT_ENUMERATION)
         return matched
 
     @property
