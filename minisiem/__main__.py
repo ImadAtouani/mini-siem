@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 
 from . import __version__, mitre
+from .correlation import MULTI_VECTOR, Campaign
 from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, MAX_ACCOUNTS, PASSWORD_SPRAYING, Incident
 from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_INJECTION, WEB_SCAN, WebIncident
 from .display import safe
@@ -27,7 +28,7 @@ LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réus
           INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
 RULES = {BRUTE_FORCE: "Brute-force SSH", PASSWORD_SPRAYING: "Password spraying SSH",
          ACCOUNT_ENUMERATION: "Recherche de comptes SSH", WEB_SCAN: "Scan web",
-         WEB_INJECTION: "Attaque web"}
+         WEB_INJECTION: "Attaque web", MULTI_VECTOR: "Attaque combinée SSH et web"}
 SIGNS = {NOT_FOUND: "pages absentes", SENSITIVE: "chemins sensibles", TOOL: "outil d'attaque",
          SQLI: "injection SQL", XSS: "XSS", TRAVERSAL: "remontée de dossiers"}
 SEVERITIES = {MEDIUM: "MOYENNE", HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
@@ -137,36 +138,51 @@ def print_alert(alert: Alert) -> None:
     print(f"\n[{SEVERITIES[alert.severity]}] {RULES[incident.rule]} depuis "
           f"{safe(incident.source) or 'une adresse inconnue (lignes piégées)'}")
     print(f"  du {incident.first:%Y-%m-%d %H:%M:%S} au {incident.last:%Y-%m-%d %H:%M:%S} (UTC)")
-    if isinstance(incident, WebIncident):
-        print_web_details(incident)
+    if isinstance(incident, Campaign):
+        for part in incident.incidents:
+            print(f"  - {RULES[part.rule]}, à partir de {part.first:%H:%M:%S}")
+            print_details(part, "    ")
+        if incident.logins:
+            print("  connexion SSH réussie après le début de l'attaque web : "
+                  f"{account_names(incident.logins)}. Compte peut-être compromis, à vérifier.")
     else:
-        print_login_details(incident)
+        print_details(incident, "  ")
     names = ", ".join(f"{technique} {mitre.NAMES[technique]}" for technique in alert.techniques)
     print(f"  MITRE ATT&CK : {names}")
 
 
-def print_web_details(incident: WebIncident) -> None:
+def print_details(incident: Incident | WebIncident, indent: str) -> None:
+    lines = web_details(incident) if isinstance(incident, WebIncident) else login_details(incident)
+    for line in lines:
+        print(indent + line)
+
+
+def web_details(incident: WebIncident) -> Iterator[str]:
     signs = ", ".join(f"{SIGNS[sign]} ({count})" for sign, count in incident.findings.most_common())
-    print(f"  {incident.requests} requête(s) suspecte(s) : {signs}")
+    yield f"{incident.requests} requête(s) suspecte(s) : {signs}"
     if incident.tools:
-        print(f"  outil(s) : {safe(', '.join(incident.tools))}")
+        yield f"outil(s) : {safe(', '.join(incident.tools))}"
     for sign, paths in incident.samples.items():
         if sign != TOOL:
-            print(f"  exemples, {SIGNS[sign]} : {safe('  '.join(paths))}")
+            yield f"exemples, {SIGNS[sign]} : {safe('  '.join(paths))}"
     if incident.exposed:
-        print(f"  fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}"
-              f"{f' et {incident.exposed_more} autre(s) réponse(s)' if incident.exposed_more else ''}. "
-              "À vérifier tout de suite.")
+        yield (f"fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}"
+               f"{f' et {incident.exposed_more} autre(s) réponse(s)' if incident.exposed_more else ''}. "
+               "À vérifier tout de suite.")
 
 
-def print_login_details(incident: Incident) -> None:
+def login_details(incident: Incident) -> Iterator[str]:
     top = ", ".join(f"{account_name(user)} ({count})" for user, count in incident.accounts.most_common(TOP))
     more = ", ..." if len(incident.accounts) > TOP else ""
     least = "au moins " if len(incident.accounts) >= MAX_ACCOUNTS else ""
-    print(f"  {incident.failures} échec(s) sur {least}{len(incident.accounts)} compte(s) : {top}{more}")
+    yield f"{incident.failures} échec(s) sur {least}{len(incident.accounts)} compte(s) : {top}{more}"
     if incident.compromised:
-        names = ", ".join(account_name(user) for user in incident.compromised)
-        print(f"  connexion réussie pendant l'attaque : {names}. Compte peut-être compromis, à vérifier.")
+        yield (f"connexion réussie pendant l'attaque : {account_names(incident.compromised)}. "
+               "Compte peut-être compromis, à vérifier.")
+
+
+def account_names(users: list[str]) -> str:
+    return ", ".join(account_name(user) for user in users)
 
 
 def account_name(user: str) -> str:

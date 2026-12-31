@@ -6,6 +6,7 @@ https://attack.mitre.org, et de comparer avec les alertes d'autres outils.
 
 from __future__ import annotations
 
+from .correlation import Campaign
 from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, PASSWORD_SPRAYING, Incident
 from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WebIncident
 from .injection import SQLI, TRAVERSAL, XSS
@@ -26,9 +27,13 @@ WEB_SIGNS = {NOT_FOUND: "T1595.003", SENSITIVE: "T1595.003", TOOL: "T1595.002", 
              TRAVERSAL: "T1190", XSS: "T1189"}
 
 
-def techniques(incident: Incident | WebIncident) -> list[str]:
+def techniques(incident: Incident | WebIncident | Campaign) -> list[str]:
     """Identifiants des techniques observées, sans doublon."""
-    if isinstance(incident, Incident):
+    if isinstance(incident, Campaign):
+        found = [technique for part in incident.incidents for technique in techniques(part)]
+        if incident.logins:
+            found.append("T1078")
+    elif isinstance(incident, Incident):
         found = [LOGIN_RULES[incident.rule]]
         if incident.compromised:
             found.append("T1078")

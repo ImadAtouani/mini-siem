@@ -24,6 +24,7 @@ LEVELS = (MEDIUM, HIGH)   # « critical » ne se règle pas : il est réservé a
 # Nom dans le fichier -> (attribut, maximum). Le minimum est 1.
 NUMBERS = {
     ("window_minutes",): ("window_minutes", 1440),
+    ("correlation_hours",): ("correlation_hours", 168),
     ("ssh", "failures"): ("failures", 1000),
     ("ssh", "accounts"): ("accounts", 1000),
     ("web", "not_found"): ("not_found", 1000),
@@ -38,6 +39,7 @@ class RulesError(Exception):
 @dataclass(frozen=True)
 class Rules:
     window_minutes: int = 10
+    correlation_hours: int = 24   # entre une attaque web et une activité SSH de la même source
     failures: int = 10
     accounts: int = 5
     not_found: int = 20

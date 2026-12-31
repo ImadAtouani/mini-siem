@@ -95,6 +95,21 @@ Elle devient **critique** si cette source réussit à se connecter pendant l'att
 | Injection SQL, XSS ou remontée de dossiers (`../../etc/passwd`) dans l'adresse, le referer ou le navigateur | 1 requête |
 | Fichier de secrets **réellement donné** par le serveur (code 200) | 1 requête, alerte **critique** |
 
+**Attaques combinées.** Quand une même source attaque le site **et** le serveur SSH à moins de 24 heures d'écart, ses alertes sont réunies en une seule, de gravité élevée au moins :
+
+```
+[CRITIQUE] Attaque combinée SSH et web depuis 198.51.100.9
+  du 2026-12-31 09:00:00 au 2026-12-31 09:00:02 (UTC)
+  - Scan web, à partir de 09:00:00
+    3 requête(s) suspecte(s) : chemins sensibles (3), pages absentes (3)
+    exemples, chemins sensibles : /.env  /.git/config  /backup.zip
+    exemples, pages absentes : /.env  /.git/config  /backup.zip
+  connexion SSH réussie après le début de l'attaque web : deploy. Compte peut-être compromis, à vérifier.
+  MITRE ATT&CK : T1078 Valid Accounts, T1595.003 Active Scanning: Wordlist Scanning
+```
+
+C'est le cas le plus utile : l'attaquant se connecte du premier coup, avec un mot de passe trouvé ailleurs. Aucun échec SSH ne l'annonce, seule la comparaison des deux logs le montre.
+
 ### Régler la détection
 
 ```bash
@@ -105,6 +120,7 @@ minisiem detect --rules regles.json /var/log/auth.log /var/log/nginx/access.log
 | Réglage | Rôle |
 |---|---|
 | `window_minutes` | durée de la fenêtre d'observation (10) |
+| `correlation_hours` | délai maximum entre une attaque web et une activité SSH de la même source (24) |
 | `ssh.failures`, `ssh.accounts` | échecs (10) et comptes différents (5) avant une alerte |
 | `web.not_found`, `web.sensitive_paths` | pages absentes (20) et chemins sensibles (3) différents avant une alerte |
 | `severity` | gravité de chaque règle : `medium` ou `high` |
@@ -124,7 +140,7 @@ Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack
 | Brute-force SSH | T1110.001 Password Guessing |
 | Password spraying SSH | T1110.003 Password Spraying |
 | Recherche de comptes SSH | T1589 Gather Victim Identity Information |
-| Connexion réussie pendant l'attaque | T1078 Valid Accounts |
+| Connexion réussie pendant ou après l'attaque | T1078 Valid Accounts |
 | Pages absentes, chemins sensibles | T1595.003 Wordlist Scanning |
 | Outil d'attaque | T1595.002 Vulnerability Scanning |
 | Injection SQL, remontée de dossiers | T1190 Exploit Public-Facing Application |
@@ -179,7 +195,8 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - Une tentative d'injection n'est pas une injection réussie : le log ne permet pas de le savoir. Les données envoyées en POST n'y apparaissent pas non plus.
 - Le nom de l'outil d'attaque est donné par l'attaquant, qui peut le changer. C'est un indice facile, pas une protection.
 - Un site qui répond 200 à toutes les adresses, même inexistantes, donnera de fausses alertes critiques.
-- Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble.
+- Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble. Un administrateur qui teste son propre site puis se connecte en SSH déclenche donc une alerte combinée : son adresse peut être ajoutée à `trusted`.
+- Un attaquant qui change d'adresse entre le web et SSH n'est pas relié.
 
 ## Tests
 
@@ -198,7 +215,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Détection des scans web et des outils d'attaque
 - [x] Détection des injections SQL, XSS et remontées de dossiers
 - [x] Règles configurables, gravité, MITRE ATT&CK
-- [ ] Corrélation des attaques SSH et web
+- [x] Corrélation des attaques SSH et web
 - [ ] Alertes en base SQLite, export, suivi en temps réel
 - [ ] Application Windows avec tableau de bord
 - [ ] Version 1.0.0 avec un `.exe` Windows
