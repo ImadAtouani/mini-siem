@@ -17,8 +17,13 @@ FORMATS = (".json", ".csv")
 
 def csv_safe(text: str) -> str:
     """Empêche un tableur de lire une cellule comme une formule : le texte vient de l'attaquant, et
-    « =HYPERLINK(...) » s'exécuterait à l'ouverture du fichier."""
-    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r", "\n")) else text
+    « =HYPERLINK(...) » s'exécuterait à l'ouverture du fichier.
+
+    Un Excel français coupe les cellules aux « ; » et non aux « , » : un « ;=... » au milieu du texte
+    commencerait donc une nouvelle cellule. Ces séparateurs sont remplacés.
+    """
+    text = text.replace(";", ",").replace("\t", " ")
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\r", "\n")) else text
 
 
 def export(alerts: list[StoredAlert], path: str | Path) -> None:
@@ -29,7 +34,7 @@ def export(alerts: list[StoredAlert], path: str | Path) -> None:
         content = text.encode("utf-8") + b"\n"
     elif suffix == ".csv":
         output = io.StringIO()
-        writer = csv.writer(output)
+        writer = csv.writer(output, quoting=csv.QUOTE_ALL)
         writer.writerow(HEADER)
         for alert in alerts:
             cells = (alert.severity, alert.rule, alert.source, alert.first, alert.last,

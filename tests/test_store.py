@@ -74,7 +74,24 @@ class StoreTest(TempTestCase):
         # Analyse sans la connexion réussie, mais avec un scan inconnu de la base
         self.assertEqual(self.save([*BRUTE_FORCE, *SCAN]), (1, 0))
         self.assertEqual(sorted(self.rules()), [("brute_force", "critical"), ("multi_vector", "high")])
-        self.assertEqual(self.save([*BRUTE_FORCE, *SCAN]), (0, 0))
+        # Tous les logs : une seule alerte, qui contient tout
+        everything = [*BRUTE_FORCE, ssh(20, "login_success"), *SCAN]
+        self.assertEqual(self.save(everything), (0, 1))
+        self.assertEqual(self.rules(), [("multi_vector", "critical")])
+
+    def test_every_new_fact_is_kept(self):
+        attack = [*BRUTE_FORCE, ssh(20, "login_success", user="alice")]
+        self.save(attack)
+        # Même gravité, même durée, mais un deuxième compte compromis
+        self.assertEqual(self.save([*attack, ssh(21, "login_success", user="bob")]), (0, 1))
+        self.assertEqual(self.store.alerts()[0].data["compromised"], ["alice", "bob"])
+        # Plus long mais sans les connexions : aucun des deux n'efface l'autre
+        self.assertEqual(self.save([ssh(i) for i in range(30)]), (1, 0))
+        self.assertEqual(sorted(len(a.data["compromised"]) for a in self.store.alerts()), [0, 2])
+
+    def test_second_exposed_file(self):
+        self.save([web(path="/.env")])
+        self.assertEqual(self.save([web(path="/.env"), web(1, "/.git/config")]), (0, 1))
 
     def test_key_does_not_change_with_late_events(self):
         self.save(BRUTE_FORCE)
@@ -149,9 +166,21 @@ class ExportTest(TempTestCase):
         self.assertNotIn("\x1b", row["details"])
 
     def test_formulas(self):
-        for text in ("=1+1", "+1", "-1", "@A1", "\t=1", "\n=1"):
+        for text in ("=1+1", "+1", "-1", "@A1", "\n=1"):
             self.assertEqual(csv_safe(text), "'" + text)
         self.assertEqual(csv_safe("203.0.113.7"), "203.0.113.7")
+        self.assertEqual(csv_safe("a;=1\t=1"), "a,=1 =1")
+
+    def test_french_spreadsheet(self):
+        # Coupé aux « ; », aucun morceau ne doit commencer comme une formule
+        with Store(self.dir / "b.db") as store:
+            store.save(run([ssh(i, user='";=1+1;"x\t=2') for i in range(10)]).alerts)
+            export(store.alerts(), self.dir / "b.csv")
+        with open(self.dir / "b.csv", encoding="utf-8-sig", newline="") as file:
+            for delimiter in ";,\t":
+                file.seek(0)
+                for row in csv.reader(file, delimiter=delimiter):
+                    self.assertFalse([cell for cell in row if cell.startswith(("=", "+", "-", "@"))])
 
     def test_failed_export_keeps_the_old_file(self):
         target = self.dir / "a.json"

@@ -1,8 +1,9 @@
 """Alertes enregistrées dans une base SQLite.
 
 Analyser deux fois le même log ne crée pas de doublon : chaque incident a une clé stable (type, source,
-date de début). Une alerte déjà connue est mise à jour si elle s'est étendue ou aggravée, jamais
-affaiblie : relancer l'analyse sur une partie des logs ne doit pas effacer ce qu'on savait.
+date de début). Une alerte n'en remplace une autre que si elle contient au moins tout ce que l'autre
+affirmait. Sinon, les deux sont gardées : mieux vaut une alerte en double qu'un fait effacé, par exemple
+quand on relance l'analyse sur une partie des logs.
 """
 
 from __future__ import annotations
@@ -26,19 +27,20 @@ CREATE TABLE alerts (
     id INTEGER PRIMARY KEY,
     severity TEXT NOT NULL, rule TEXT NOT NULL, source TEXT NOT NULL,
     first TEXT NOT NULL, last TEXT NOT NULL,
-    parts INTEGER NOT NULL,     -- incidents réunis dans l'alerte
     techniques TEXT NOT NULL,   -- liste JSON
     details TEXT NOT NULL,      -- texte affiché, déjà débarrassé des caractères de contrôle
-    data TEXT NOT NULL          -- alerte complète, en JSON
+    data TEXT NOT NULL,         -- alerte complète, en JSON
+    content TEXT NOT NULL       -- faits et avancement, en JSON, pour comparer deux alertes
 );
--- Une alerte combinée réunit plusieurs incidents : chacun y mène
+-- Incidents réunis dans chaque alerte
 CREATE TABLE incidents (
-    key TEXT PRIMARY KEY,
-    alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE
+    key TEXT NOT NULL,
+    alert_id INTEGER NOT NULL REFERENCES alerts(id) ON DELETE CASCADE,
+    PRIMARY KEY (key, alert_id)
 );
 CREATE INDEX incidents_by_alert ON incidents(alert_id);
 """
-COLUMNS = ("severity", "rule", "source", "first", "last", "parts", "techniques", "details", "data")
+COLUMNS = ("severity", "rule", "source", "first", "last", "techniques", "details", "data", "content")
 
 
 class StoreError(Exception):
@@ -112,49 +114,37 @@ class Store:
                     result = self._save_one(alert)
                     new += result == "new"
                     updated += result == "updated"
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, ValueError, KeyError) as exc:   # base abîmée
             raise StoreError(f"{self.path} : {exc}") from exc
         return new, updated
 
     def _save_one(self, alert: Alert) -> str:
-        # Une requête par clé : une longue campagne peut dépasser le nombre de paramètres permis
-        owners = {key: self._owner(key) for key in alert.keys}
-        unseen = [key for key, owner in owners.items() if owner is None]
-        known = [(owner, *self._db.execute("SELECT severity, parts, last FROM alerts WHERE id = ?",
-                                           (owner,)).fetchone())
-                 for owner in sorted({owner for owner in owners.values() if owner is not None})]
+        content = _Content(alert.facts, alert.progress)
+        known = self._related(alert.keys)
+        if any(stored.includes(content) for stored in known.values()):
+            return "known"
         row = (alert.severity, alert.rule, alert.incident.source, alert.incident.first.isoformat(),
-               alert.incident.last.isoformat(), len(alert.keys), json.dumps(alert.techniques),
-               "\n".join(describe(alert)), json.dumps(alert.to_dict()))
-        new_rank = _rank(alert.severity, len(alert.keys), alert.incident.last.isoformat())
-        richer = any(_rank(*stored) > new_rank for _, *stored in known)
-        if richer and not unseen:
-            return "known"    # la base en sait déjà plus
-        if richer or not known:
-            # Si la base en sait plus sur une partie, l'incident inédit est ajouté à part : rien ne se perd
-            places = ",".join("?" * len(COLUMNS))
-            identifier = self._db.execute(
-                f"INSERT INTO alerts ({','.join(COLUMNS)}) VALUES ({places})", row).lastrowid
-            self._link(unseen, identifier)
-            return "new"
-        identifier = known[0][0]
-        before = self._db.execute("SELECT data FROM alerts WHERE id = ?", (identifier,)).fetchone()[0]
-        self._link(alert.keys, identifier)
-        for other, *_ in known[1:]:    # alertes séparées, maintenant réunies
-            self._db.execute("UPDATE incidents SET alert_id = ? WHERE alert_id = ?", (identifier, other))
-            self._db.execute("DELETE FROM alerts WHERE id = ?", (other,))
-        self._db.execute(f"UPDATE alerts SET {','.join(f'{name} = ?' for name in COLUMNS)} WHERE id = ?",
-                         (*row, identifier))
-        return "known" if before == row[-1] and len(known) == 1 else "updated"
+               alert.incident.last.isoformat(), json.dumps(alert.techniques), "\n".join(describe(alert)),
+               json.dumps(alert.to_dict()), content.to_json())
+        replaced = sorted(identifier for identifier, stored in known.items() if content.includes(stored))
+        if not replaced:
+            identifier = self._db.execute(f"INSERT INTO alerts ({','.join(COLUMNS)}) "
+                                          f"VALUES ({','.join('?' * len(COLUMNS))})", row).lastrowid
+        else:   # la plus ancienne garde son numéro ; les autres sont réunies avec elle
+            identifier, *others = replaced
+            self._db.execute(f"UPDATE alerts SET {','.join(f'{name} = ?' for name in COLUMNS)} WHERE id = ?",
+                             (*row, identifier))
+            self._db.executemany("DELETE FROM alerts WHERE id = ?", [(other,) for other in others])
+        self._db.executemany("INSERT OR IGNORE INTO incidents VALUES (?, ?)",
+                             [(key, identifier) for key in alert.keys])
+        return "updated" if replaced else "new"
 
-    def _owner(self, key: str) -> int | None:
-        found = self._db.execute("SELECT alert_id FROM incidents WHERE key = ?", (key,)).fetchone()
-        return found[0] if found else None
-
-    def _link(self, keys: Iterable[str], identifier: int) -> None:
-        self._db.executemany("INSERT INTO incidents VALUES (?, ?) "
-                             "ON CONFLICT(key) DO UPDATE SET alert_id = excluded.alert_id",
-                             [(key, identifier) for key in keys])
+    def _related(self, keys: list[str]) -> dict[int, _Content]:
+        """Alertes enregistrées qui ont un incident en commun."""
+        # Une requête par clé : une longue campagne peut dépasser le nombre de paramètres permis
+        return {identifier: _Content.from_json(content) for key in keys
+                for identifier, content in self._db.execute(
+                    "SELECT id, content FROM alerts JOIN incidents ON alert_id = id WHERE key = ?", (key,))}
 
     def alerts(self, since: datetime | None = None, severity: str | None = None) -> list[StoredAlert]:
         """Alertes encore actives depuis `since`, d'une gravité au moins égale, les plus récentes d'abord."""
@@ -169,8 +159,25 @@ class Store:
             raise StoreError(f"{self.path} : {exc}") from exc
 
 
-def _rank(severity: str, parts: int, last: str) -> tuple[int, int, str]:
-    return (-ORDER.index(severity), parts, last)
+@dataclass(frozen=True)
+class _Content:
+    facts: set[str]
+    progress: dict[str, list]
+
+    def includes(self, other: _Content) -> bool:
+        """Vrai si l'autre n'apporte rien de plus."""
+        return other.facts <= self.facts and all(
+            key in self.progress and all(mine >= theirs for mine, theirs in
+                                         zip(self.progress[key], values, strict=True))
+            for key, values in other.progress.items())
+
+    def to_json(self) -> str:
+        return json.dumps({"facts": sorted(self.facts), "progress": self.progress})
+
+    @classmethod
+    def from_json(cls, text: str) -> _Content:
+        data = json.loads(text)
+        return cls(set(data["facts"]), data["progress"])
 
 
 class _transaction:

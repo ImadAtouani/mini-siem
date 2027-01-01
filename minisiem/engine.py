@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import lru_cache
 
 from .correlation import Campaign, LoginCorrelator, correlate
@@ -29,13 +29,44 @@ class Alert:
     @property
     def keys(self) -> list[str]:
         """Identité de chaque incident réuni dans l'alerte : la même si on analyse deux fois le même log."""
-        parts = self.incident.incidents if isinstance(self.incident, Campaign) else [self.incident]
-        return [f"{'web' if isinstance(part, WebIncident) else 'ssh'}|{part.source}|"
-                f"{(part.opened or part.first).isoformat()}" for part in parts]
+        return [_key(part) for part in self._parts]
+
+    @property
+    def _parts(self) -> list[Incident | WebIncident]:
+        return self.incident.incidents if isinstance(self.incident, Campaign) else [self.incident]
+
+    @property
+    def facts(self) -> set[str]:
+        """Ce que l'alerte affirme, fait par fait. Comparer ces ensembles dit si une alerte apporte du
+        nouveau par rapport à une autre, sans qu'un fait grave en cache un autre."""
+        facts = {f"severity|{level}" for level in ORDER[ORDER.index(self.severity):]}
+        if isinstance(self.incident, Campaign):
+            facts |= {f"login|{user}" for user in self.incident.logins}
+        for part in self._parts:
+            if isinstance(part, WebIncident):
+                found = [*(f"sign|{sign}" for sign in part.findings),
+                         *(f"tool|{tool}" for tool in part.tools),
+                         *(f"exposed|{path}" for path in part.exposed)]
+            else:
+                found = [f"compromised|{user}" for user in part.compromised]
+            facts |= {f"{_key(part)}|{fact}" for fact in ("seen", *found)}
+        return facts
+
+    @property
+    def progress(self) -> dict[str, list]:
+        """Avancement de chaque incident : dernière date, nombre de tentatives, comptes ou réponses."""
+        return {_key(part): [part.last.isoformat(), part.requests, part.exposed_more]
+                if isinstance(part, WebIncident) else
+                [part.last.isoformat(), part.failures, len(part.accounts)] for part in self._parts}
 
     def to_dict(self) -> dict:
         return {**self.incident.to_dict(), "rule": self.rule, "severity": self.severity,
                 "techniques": self.techniques}
+
+
+def _key(part: Incident | WebIncident) -> str:
+    kind = "web" if isinstance(part, WebIncident) else "ssh"
+    return f"{kind}|{part.source}|{(part.opened or part.first).isoformat()}"
 
 
 class Engine:
@@ -70,6 +101,14 @@ class Engine:
     def hidden(self) -> int:
         """Incidents masqués parce que leur règle est désactivée."""
         return sum(self._hidden(incident) for incident in self._incidents())
+
+    def forget_before(self, now: datetime) -> None:
+        """Retire les incidents des sources calmes depuis assez longtemps pour ne plus être corrélées."""
+        limit = now - self.correlator.window - self.rules.window
+        active = {incident.source for incident in self._incidents() if incident.last >= limit}
+        for detector in (self.logins, self.web):
+            detector.incidents = [incident for incident in detector.incidents if incident.source in active]
+        self.correlator.keep(self.web.incidents)
 
     def _incidents(self) -> list[Incident | WebIncident]:
         return [*self.logins.incidents, *self.web.incidents]

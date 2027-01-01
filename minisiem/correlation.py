@@ -87,6 +87,12 @@ class LoginCorrelator:
         if attack and attack.first <= event.time <= attack.last + self.window:
             self._logins[id(attack)][event.user] = None
 
+    def keep(self, incidents: list[WebIncident]) -> None:
+        """Oublie les attaques web qui ne sont plus dans cette liste."""
+        kept = {id(incident) for incident in incidents}
+        self._attacks = {source: attack for source, attack in self._attacks.items() if id(attack) in kept}
+        self._logins = {key: logins for key, logins in self._logins.items() if key in kept}
+
     def logins(self, incident: WebIncident) -> list[str]:
         return list(self._logins.get(id(incident), ()))
 
