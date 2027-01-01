@@ -14,8 +14,14 @@ dependencies = []
 [project.scripts]
 minisiem = "minisiem.__main__:main"
 
+[project.gui-scripts]
+minisiem-app = "minisiem.app:main"
+
 [tool.setuptools]
 packages = ["minisiem"]
+
+[tool.setuptools.package-data]
+minisiem = ["assets/*"]
 
 [tool.ruff]
 line-length = 110

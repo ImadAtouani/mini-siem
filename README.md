@@ -181,6 +181,16 @@ Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack
 
 Le code de sortie est 2 si un fichier n'a pas pu être lu ; les autres fichiers sont quand même analysés.
 
+## Application
+
+```bash
+python -m minisiem.app
+```
+
+Ajoutez un ou plusieurs logs, puis **Analyser** : les alertes s'affichent, les plus graves d'abord, avec le détail de celle qui est choisie. On peut les filtrer par gravité ou par source, et les **exporter** en CSV ou en JSON. **Base...** garde les alertes dans une base SQLite, la même que celle de `detect --db`, et **Règles...** charge un fichier de règles.
+
+L'application utilise Tkinter, fourni avec Python sous Windows. Sous Debian ou Ubuntu : `sudo apt install python3-tk`.
+
 ## Formats reconnus
 
 | Source | Événements |
@@ -244,7 +254,8 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Corrélation des attaques SSH et web
 - [x] Alertes en base SQLite, export JSON et CSV
 - [x] Suivi des logs en temps réel
-- [ ] Application Windows avec tableau de bord
+- [x] Application : analyse, liste et détail des alertes
+- [ ] Tableau de bord et surveillance en direct dans l'application
 - [ ] Version 1.0.0 avec un `.exe` Windows
 
 ## Licence

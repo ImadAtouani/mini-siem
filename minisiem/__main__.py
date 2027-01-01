@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import argparse
-import heapq
 import json
 import re
 import sys
 import time
 from collections import Counter
-from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import __version__
+from .analysis import analyze
 from .display import safe
 from .engine import ORDER, Alert, Engine
-from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
+from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST
 from .export import FORMATS, export
 from .follow import LogFollower, Monitor
 from .reader import LogError, ReadStats, read_events
@@ -98,19 +97,12 @@ def cmd_detect(args: argparse.Namespace) -> int:
         print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
         return 2
     failed: list[str] = []
-    all_stats = [ReadStats() for _ in args.files]
 
-    def events(path: str, stats: ReadStats) -> Iterator[Event]:
-        try:
-            yield from read_events(path, stats, year=args.year, tz=args.utc_offset)
-        except LogError as exc:  # les autres fichiers, et ce qui a été lu de celui-ci, comptent quand même
-            print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
-            failed.append(path)
+    def on_error(message: str) -> None:
+        print(f"Erreur : {safe(message)}", file=sys.stderr)
+        failed.append(message)
 
-    # Chaque fichier est déjà dans l'ordre : on les fusionne par date, sans les charger en mémoire
-    streams = [events(path, stats) for path, stats in zip(args.files, all_stats, strict=True)]
-    for event in heapq.merge(*streams, key=lambda event: event.time):
-        engine.process(event)
+    all_stats = analyze(args.files, engine, on_error, year=args.year, tz=args.utc_offset)
     alerts = engine.alerts
 
     summary = sys.stderr if args.json else sys.stdout

@@ -61,13 +61,16 @@ class StoredAlert:
 
 
 class Store:
-    def __init__(self, path: str | Path, create: bool = True) -> None:
-        self.path = Path(path)
+    def __init__(self, path: str | Path | None, create: bool = True) -> None:
+        """`path` à None : base en mémoire, oubliée à la fermeture."""
+        self.path = Path(path) if path is not None else ":memory:"
         try:
-            if create:
+            if path is None:
+                pass
+            elif create:
                 # Les alertes contiennent des noms de comptes : lisibles par leur seul propriétaire
                 os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
-            elif not self.path.is_file():
+            elif not Path(path).is_file():
                 raise StoreError(f"{path} : base introuvable")
             self._db = sqlite3.connect(self.path, isolation_level=None)
         except (OSError, sqlite3.Error) as exc:
