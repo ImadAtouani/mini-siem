@@ -214,8 +214,14 @@ class Monitor:
         self._latest: datetime | None = None
         self._cleaned: datetime | None = None
 
-    def step(self) -> None:
-        """Lit ce qui est nouveau, puis affiche et enregistre les alertes nouvelles ou aggravées."""
+    @property
+    def errors(self) -> list[str]:
+        """Erreurs du dernier tour, qui durent peut-être depuis plusieurs."""
+        return sorted(self._errors)
+
+    def step(self) -> bool:
+        """Lit ce qui est nouveau, puis affiche et enregistre les alertes nouvelles ou aggravées.
+        Renvoie True si les alertes ont pu changer."""
         errors: set[str] = set()
         received = False
         for event in heapq.merge(*(self._events(follower, errors) for follower in self.followers),
@@ -223,11 +229,13 @@ class Monitor:
             self.engine.process(event)
             self._latest = max(self._latest or event.time, event.time)
             received = True
-        if received or self._unsaved:
+        changed = received or self._unsaved
+        if changed:
             self._update(errors)
         for message in sorted(errors - self._errors):
             self.on_error(message)
         self._errors = errors
+        return changed
 
     def _events(self, follower: LogFollower, errors: set[str]) -> Iterator[Event]:
         try:

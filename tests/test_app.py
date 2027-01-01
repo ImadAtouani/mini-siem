@@ -174,5 +174,75 @@ class SettingsTest(AppTestCase):
         self.assertIn("Export impossible", self.app.status["text"])
 
 
+
+class DashboardTest(AppTestCase):
+    def texts(self, canvas):
+        return [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"]
+
+    def test_charts(self):
+        self.assertEqual(self.texts(self.app.timeline_chart), ["Aucune alerte"])
+        self.analyze(self.auth, self.access)
+        self.assertEqual([tile["text"] for tile in self.app.tiles.values()], ["1", "1", "0"])
+        self.assertIn("une barre = 5 min", self.texts(self.app.timeline_chart))
+        self.assertEqual(self.texts(self.app.sources_chart)[:3:2], [ATTACKER, "192.0.2.44"])
+        bars = [self.app.timeline_chart.itemcget(item, "fill") for item in self.app.timeline_chart.find_all()
+                if self.app.timeline_chart.type(item) == "rectangle"]
+        self.assertEqual(sorted(bars), sorted([app.RED, app.ORANGE]))
+
+    def test_click_on_a_source(self):
+        self.analyze(self.auth, self.access)
+        self.app.toggle_source(ATTACKER)
+        self.assertEqual([row[2] for row in self.rows()], [ATTACKER])
+        self.assertEqual([tile["text"] for tile in self.app.tiles.values()], ["0", "1", "0"])
+        self.app.toggle_source(ATTACKER)
+        self.assertEqual(len(self.rows()), 2)
+
+
+class WatchTest(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.object(app, "WATCH_SECONDS", 0.05)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def watch(self, *logs):
+        self.app.add_logs(logs)
+        self.app.watch_button.invoke()
+
+    def test_live_alerts_then_stop(self):
+        self.auth.write_text("".join(AUTH.splitlines(True)[:5]), encoding="utf-8")
+        self.app.set_db(str(self.path))
+        self.watch(self.auth)
+        self.wait(lambda: "5 ligne(s)" in self.app.status["text"])
+        self.assertEqual((self.rows(), self.app.analyze_button["state"]), ([], "disabled"))
+        with open(self.auth, "a", encoding="utf-8") as log:
+            log.writelines(AUTH.splitlines(True)[5:])
+        self.wait(self.rows)
+        self.assertEqual(self.rows()[0][1], "Brute-force SSH")
+        self.wait(lambda: self.app.unseen_alerts == 1)   # fenêtre cachée
+        self.assertIn("(1)", self.root.title())
+        self.app.clear_title()
+        self.assertEqual(self.app.watch_button["text"], "Arrêter")
+        self.app.watch_button.invoke()
+        self.wait()
+        self.assertEqual((self.app.status["text"], self.app.watch_button["text"], len(self.rows())),
+                         ("Surveillance arrêtée.", "Surveiller en direct", 1))
+        with Store(self.path) as store:
+            self.assertEqual(len(store.alerts()), 1)
+
+    def test_past_attacks_are_shown_without_notice(self):
+        self.watch(self.auth)
+        self.wait(self.rows)
+        self.app.watch_button.invoke()
+        self.wait()
+        self.assertEqual(self.app.unseen_alerts, 0)
+
+    def test_missing_log(self):
+        self.watch(self.dir / "absent")
+        self.wait()
+        self.assertIn("Surveillance impossible", self.app.status["text"])
+        self.assertEqual(self.app.watch_button["text"], "Surveiller en direct")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,8 @@
 """Application de bureau (Tkinter) : python -m minisiem.app
 
-On choisit des logs, on les analyse, et les alertes s'affichent avec leur détail. Elles peuvent être
-gardées dans une base SQLite, la même que celle de la ligne de commande.
+On choisit des logs, on les analyse une fois ou on les surveille en direct. Le tableau de bord montre les
+alertes par gravité, leur chronologie et les sources les plus actives, puis le détail de chacune. Les
+alertes peuvent être gardées dans une base SQLite, la même que celle de la ligne de commande.
 """
 
 from __future__ import annotations
@@ -10,14 +11,18 @@ import queue
 import sys
 import threading
 import tkinter as tk
+from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, ttk
 
 from . import __version__
 from .analysis import analyze
+from .dashboard import severities, timeline, top_sources
 from .display import safe
-from .engine import ORDER, Engine
+from .engine import ORDER, Alert, Engine
 from .export import export
+from .follow import LogFollower, Monitor
+from .reader import LogError
 from .report import RULES, SEVERITIES, title
 from .rules import Rules, RulesError
 from .rules import load as load_rules
@@ -34,6 +39,9 @@ ICON = Path(__file__).parent / "assets" / "icon.png"
 WIDTH = 1040
 MAX_ROWS = 1000       # lignes affichées ; l'export et les compteurs concernent toutes les alertes
 POLL_MS = 100
+WATCH_SECONDS = 2     # entre deux lectures des logs, pendant la surveillance
+CHART_HEIGHT = 104
+TILES = {CRITICAL: "critiques", HIGH: "élevées", MEDIUM: "moyennes"}
 ALL = "Toutes les gravités"
 FILTERS = {ALL: None, "Élevées et critiques": HIGH, "Critiques seulement": CRITICAL}
 COLUMNS = (("severity", "Gravité", 85), ("rule", "Attaque", 205), ("source", "Source", 160),
@@ -48,6 +56,8 @@ class App:
         self.job_id = 0                     # change à chaque action : un résultat en retard est ignoré
         self.stop = threading.Event()
         self.busy = False
+        self.watching = False
+        self.unseen_alerts = 0
         self.logs: list[str] = []
         self.rules_path: str | None = None
         self.db_path: str | None = None     # None : les alertes restent en mémoire
@@ -58,7 +68,8 @@ class App:
         self.filter = tk.StringVar(root, value=ALL)
         self.search = tk.StringVar(root)
 
-        root.title(f"Mini-SIEM {__version__}")
+        self.clear_title()
+        root.bind("<FocusIn>", lambda _event: self.clear_title())
         root.configure(bg=BACKGROUND, padx=self.px(22), pady=self.px(14))
         try:
             self.icon = tk.PhotoImage(file=ICON)  # garder une référence, sinon l'image disparaît
@@ -120,6 +131,8 @@ class App:
         self.actions.pack(fill="x", pady=(self.px(8), 0))
         self.analyze_button = self._button(self.actions, "Analyser", self.start_analysis, width=10)
         self.analyze_button.pack(side="left")
+        self.watch_button = self._button(self.actions, "Surveiller en direct", self.toggle_watch, width=18)
+        self.watch_button.pack(side="left", padx=(self.px(8), 0))
         self.export_button = self._button(self.actions, "Exporter...", self.choose_export)
         self.export_button.pack(side="right", padx=(self.px(8), 0))
         self.db_button = self._button(self.actions, "Base...", self.choose_db)
@@ -129,10 +142,40 @@ class App:
 
         self.status = self._label(self.root, color=MUTED, wraplength=self.px(WIDTH))
         self.status.pack(fill="x", pady=(self.px(8), 0))
-        self.dashboard = tk.Frame(self.root, bg=BACKGROUND)
-        self.dashboard.pack(fill="x")
+        self._build_dashboard()
         self._build_style()
         self._build_alerts()
+
+    def _build_dashboard(self) -> None:
+        board = tk.Frame(self.root, bg=BACKGROUND)
+        board.pack(fill="x", pady=(self.px(8), 0))
+
+        tiles = tk.Frame(board, bg=CARD, padx=self.px(14), pady=self.px(8))
+        tiles.pack(side="left", fill="y")
+        self._label(tiles, "ALERTES", size=9, color=MUTED, bold=True).grid(row=0, column=0, columnspan=2,
+                                                                           sticky="w")
+        self.tiles: dict[str, tk.Label] = {}
+        for row, (severity, name) in enumerate(TILES.items(), start=1):
+            number = self._label(tiles, "0", size=15, color=COLORS[severity], bold=True, width=4)
+            number.configure(anchor="e")
+            number.grid(row=row, column=0, sticky="e")
+            self._label(tiles, name).grid(row=row, column=1, sticky="w", padx=(self.px(8), 0))
+            self.tiles[severity] = number
+
+        # Les barres sont redessinées à chaque changement de taille
+        self.charts = []
+        for heading, width, draw in (("CHRONOLOGIE (UTC)", 470, self.draw_timeline),
+                                     ("SOURCES LES PLUS ACTIVES, EN TENTATIVES", 330, self.draw_sources)):
+            card = tk.Frame(board, bg=CARD, padx=self.px(14), pady=self.px(8))
+            card.pack(side="left", fill="both", expand=True, padx=(self.px(10), 0))
+            self._label(card, heading, size=9, color=MUTED, bold=True).pack(fill="x")
+            canvas = tk.Canvas(card, width=self.px(width) - 2 * self.px(14), height=self.px(CHART_HEIGHT),
+                               bg=CARD, highlightthickness=0)
+            canvas.pack(fill="both", expand=True)
+            canvas.bind("<Configure>", lambda _event, draw=draw: draw())
+            self.charts.append(canvas)
+        self.timeline_chart, self.sources_chart = self.charts
+        self.sources_chart.configure(cursor="hand2")
 
     def _build_style(self) -> None:
         style = ttk.Style(self.root)
@@ -167,7 +210,7 @@ class App:
         table = tk.Frame(body, bg=CARD)
         table.pack(side="left", fill="both")
         self.tree = ttk.Treeview(table, columns=[column[0] for column in COLUMNS], show="headings",
-                                 height=8 if self.small_screen else 14, style="Alerts.Treeview",
+                                 height=10 if self.small_screen else 16, style="Alerts.Treeview",
                                  selectmode="browse")
         for key, heading, width in COLUMNS:
             self.tree.heading(key, text=heading, anchor="w")
@@ -201,9 +244,12 @@ class App:
             button.configure(state="normal" if idle else "disabled")
         self.clear_button.configure(state="normal" if idle and self.logs else "disabled")
         self.export_button.configure(state="normal" if idle and self.visible else "disabled")
-        self.analyze_button.configure(state="normal" if self.logs else "disabled",
-                                      text="Arrêter" if self.busy else "Analyser",
-                                      bg=RED if self.busy else ACCENT if self.logs else FIELD)
+        for button, name, active, other in (
+                (self.analyze_button, "Analyser", self.busy and not self.watching, self.watching),
+                (self.watch_button, "Surveiller en direct", self.watching, self.busy and not self.watching)):
+            usable = bool(self.logs) and not other
+            button.configure(state="normal" if usable else "disabled", text="Arrêter" if active else name,
+                             bg=RED if active else ACCENT if usable else FIELD)
         names = ", ".join(Path(log).name for log in self.logs)
         self.logs_text.set(f"{len(self.logs)} log(s) : {safe(names)}" if self.logs else "Aucun log choisi")
         self.rules_button.configure(
@@ -229,6 +275,10 @@ class App:
         if len(self.visible) > MAX_ROWS:
             text += f", les {MAX_ROWS} premières affichées"
         self.count.configure(text=text)
+        for severity, number in severities(self.visible).items():
+            self.tiles[severity].configure(text=str(number))
+        self.draw_timeline()
+        self.draw_sources()
         # Garde la sélection, sinon montre la première alerte
         rows = self.tree.get_children()
         keep = selected[0] if selected and selected[0] in rows else rows[0] if rows else None
@@ -236,6 +286,82 @@ class App:
             self.tree.selection_set(keep)
         self.show_detail()
         self.export_button.configure(state="normal" if self.visible and not self.busy else "disabled")
+
+    def draw_timeline(self) -> None:
+        canvas = self.timeline_chart
+        canvas.delete("all")
+        width, height = self._size(canvas)
+        bars, step = timeline(self.visible)
+        if not bars:
+            self._empty_chart(canvas, "Aucune alerte")
+            return
+        small = (FONT, 8)
+        top, bottom = self.px(14), height - self.px(16)
+        highest = max(bar.total for bar in bars)
+        slot = min(width / len(bars), self.px(60))
+        gap = max(1, self.px(2))
+        for index, bar in enumerate(bars):
+            left, y = index * slot, bottom
+            for severity in reversed(ORDER):   # la plus grave en haut de la barre
+                if count := bar.counts[severity]:
+                    size = (bottom - top) * count / highest
+                    canvas.create_rectangle(left + gap, y - size, left + slot - gap, y, width=0,
+                                            fill=COLORS[severity])
+                    y -= size
+            if bar.total == highest:
+                canvas.create_text(left + slot / 2, y - self.px(6), text=str(bar.total), fill=TEXT,
+                                   font=small)
+        canvas.create_line(0, bottom, slot * len(bars), bottom, fill=FIELD)
+        days = step >= timedelta(days=1)
+        form = "%d/%m/%Y" if days else "%d/%m %H:%M"
+        canvas.create_text(0, height, anchor="sw", text=bars[0].start.strftime(form), fill=MUTED, font=small)
+        canvas.create_text(width, height, anchor="se", fill=MUTED, font=small,
+                           text=f"une barre = {_duration(step)}")
+        if len(bars) > 1 and slot * len(bars) > self.px(300):
+            canvas.create_text(slot * len(bars) / 2, height, anchor="s", fill=MUTED, font=small,
+                               text=bars[len(bars) // 2].start.strftime(form))
+
+    def draw_sources(self) -> None:
+        """Un clic sur une source ne montre plus que ses alertes ; un deuxième les montre toutes."""
+        canvas = self.sources_chart
+        canvas.delete("all")
+        width, height = self._size(canvas)
+        sources = top_sources(self.visible)
+        if not sources:
+            self._empty_chart(canvas, "Aucune source")
+            return
+        line = height / 5
+        highest = max(count for _, count, _ in sources) or 1
+        names = self.px(140)
+        for index, (source, count, severity) in enumerate(sources):
+            middle, tag = line * (index + 0.5), f"source{index}"
+            canvas.create_rectangle(0, line * index, width, line * (index + 1), width=0, fill=CARD, tags=tag)
+            name = safe(source) or "inconnue"
+            canvas.create_text(0, middle, anchor="w", text=name if len(name) <= 20 else name[:19] + "…",
+                               fill=TEXT, font=(FONT, 9), tags=tag)
+            length = max(self.px(2), (width - names - self.px(46)) * count / highest)
+            canvas.create_rectangle(names, middle - self.px(5), names + length, middle + self.px(5), width=0,
+                                    fill=COLORS[severity], tags=tag)
+            canvas.create_text(names + length + self.px(6), middle, anchor="w", text=str(count), fill=MUTED,
+                               font=(FONT, 9), tags=tag)
+            if source:
+                canvas.tag_bind(tag, "<Button-1>", lambda _event, source=source: self.toggle_source(source))
+
+    def toggle_source(self, source: str) -> None:
+        self.search.set("" if self.search.get() == source else source)
+
+    def _size(self, canvas: tk.Canvas) -> tuple[int, int]:
+        # Avant le premier affichage, la taille réelle vaut 1 : on prend la taille demandée
+        return max(canvas.winfo_width(), canvas.winfo_reqwidth()), max(canvas.winfo_height(),
+                                                                       canvas.winfo_reqheight())
+
+    def _empty_chart(self, canvas: tk.Canvas, text: str) -> None:
+        width, height = self._size(canvas)
+        canvas.create_text(width / 2, height / 2, text=text, fill=MUTED, font=(FONT, 10))
+
+    def clear_title(self) -> None:
+        self.unseen_alerts = 0
+        self.root.title(f"Mini-SIEM {__version__}")
 
     def show_detail(self) -> None:
         selected = self.tree.selection()
@@ -320,6 +446,16 @@ class App:
         self.say("Analyse en cours...")
         self.start(run_analysis, tuple(self.logs), self.rules_path, self.db_path)
 
+    def toggle_watch(self) -> None:
+        if self.watching:
+            self.stop.set()
+            self.watch_button.configure(state="disabled", bg=FIELD)
+            self.say("Arrêt de la surveillance...")
+            return
+        self.watching = True
+        self.say("Démarrage de la surveillance...")
+        self.start(run_watch, tuple(self.logs), self.rules_path, self.db_path)
+
     def start(self, target, *args) -> None:
         """Lance `target(file, numéro, arrêt, *args)` dans un thread.
 
@@ -343,7 +479,7 @@ class App:
             except queue.Empty:
                 break
             if event_id == job_id and self.handle(kind, data):
-                self.busy = False
+                self.busy = self.watching = False
                 self.refresh()
                 return
         self.root.after(POLL_MS, self._poll, job_id)
@@ -358,9 +494,26 @@ class App:
             self.alerts = sorted(data[0], key=lambda alert: ORDER.index(alert.severity))
             self.show_alerts()
             return False
+        if kind == "watching":
+            text, failed = data
+            self.say(safe(text), RED if failed else GREEN)
+            return False
+        if kind == "new":   # alertes ouvertes ou aggravées pendant la surveillance
+            if self.root.focus_get() is None:   # fenêtre en arrière-plan : on attire l'attention
+                self.unseen_alerts += data[0]
+                self.root.title(f"({self.unseen_alerts}) Mini-SIEM - alerte")
+                self.root.bell()
+            return False
         text, failed = data   # "done"
         self.say(safe(text), RED if failed else GREEN)
         return True
+
+
+def _duration(step: timedelta) -> str:
+    if step >= timedelta(days=1):
+        return f"{step.days} jour(s)"
+    minutes = step // timedelta(minutes=1)
+    return f"{minutes // 60} h" if minutes >= 60 else f"{minutes} min"
 
 
 def _short(path: str | None) -> str:
@@ -410,6 +563,46 @@ def run_analysis(events: queue.Queue, job_id: int, stop: threading.Event, logs: 
     elif lines and not found:
         text += " Ce format de log n'est pas reconnu."
     events.put((job_id, "done", text, bool(errors) or stop.is_set() or bool(lines and not found)))
+
+
+def run_watch(events: queue.Queue, job_id: int, stop: threading.Event, logs: tuple[str, ...],
+              rules_path: str | None, db_path: str | None) -> None:
+    """Surveillance jusqu'à `stop`. Les alertes passent par une base, même en mémoire : le moniteur oublie
+    les attaques terminées depuis longtemps, pas la base."""
+    new: list[Alert] = []
+    errors: list[str] = []
+    followers: list[LogFollower] = []
+    try:
+        engine = Engine(load_rules(rules_path) if rules_path else Rules())
+        for path in logs:
+            followers.append(LogFollower(path))
+        with Store(db_path) as store:
+            monitor = Monitor(followers, engine, new.append, errors.append, store)
+            first = True
+            while True:
+                if monitor.step() or first:
+                    events.put((job_id, "alerts", store.alerts()))
+                if new and not first:   # au démarrage, ce sont des attaques passées
+                    events.put((job_id, "new", len(new)))
+                lines = sum(follower.stats.lines for follower in followers)
+                text = (f"Surveillance en cours : {lines} ligne(s) lue(s), dernière lecture à "
+                        f"{datetime.now():%H:%M:%S}.")
+                current = monitor.errors
+                events.put((job_id, "watching", text + "".join(f" Erreur : {error}" for error in current),
+                            bool(current)))
+                new.clear()
+                errors.clear()
+                first = False
+                if stop.wait(WATCH_SECONDS):
+                    break
+        events.put((job_id, "done", "Surveillance arrêtée.", False))
+    except (RulesError, LogError, StoreError) as exc:
+        events.put((job_id, "done", f"Surveillance impossible : {exc}", True))
+    except Exception as exc:   # toute erreur doit revenir à l'écran
+        events.put((job_id, "done", f"Erreur inattendue : {exc}", True))
+    finally:
+        for follower in followers:
+            follower.close()
 
 
 def main() -> None:

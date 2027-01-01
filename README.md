@@ -187,7 +187,14 @@ Le code de sortie est 2 si un fichier n'a pas pu être lu ; les autres fichiers 
 python -m minisiem.app
 ```
 
-Ajoutez un ou plusieurs logs, puis **Analyser** : les alertes s'affichent, les plus graves d'abord, avec le détail de celle qui est choisie. On peut les filtrer par gravité ou par source, et les **exporter** en CSV ou en JSON. **Base...** garde les alertes dans une base SQLite, la même que celle de `detect --db`, et **Règles...** charge un fichier de règles.
+![Mini-SIEM : 16 alertes par gravité, leur chronologie, les sources les plus actives et le détail d'une attaque combinée SSH et web](docs/app.png)
+
+Ajoutez un ou plusieurs logs, puis choisissez :
+
+- **Analyser** : une lecture complète des logs, compressés ou non ;
+- **Surveiller en direct** : les nouvelles lignes sont lues toutes les 2 secondes. Si une alerte s'ouvre pendant que la fenêtre est en arrière-plan, son titre l'indique.
+
+Le tableau de bord montre les alertes par gravité, leur chronologie et les sources les plus actives. Un clic sur une source ne garde que ses alertes, un deuxième les montre toutes. En dessous, les alertes sont listées, les plus graves d'abord, avec le détail de celle qui est choisie. On peut les filtrer et les **exporter** en CSV ou en JSON. **Base...** garde les alertes dans une base SQLite, la même que celle de `detect --db`, et **Règles...** charge un fichier de règles.
 
 L'application utilise Tkinter, fourni avec Python sous Windows. Sous Debian ou Ubuntu : `sudo apt install python3-tk`.
 
@@ -240,6 +247,8 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 python -m unittest discover -s tests -v
 ```
 
+Les tests de la fenêtre pilotent la vraie application ; ils sont ignorés sans écran, donc sous Linux dans la CI.
+
 Les adresses des exemples et des tests viennent des plages réservées à la documentation (RFC 5737 et RFC 3849).
 
 ## Feuille de route
@@ -254,8 +263,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Corrélation des attaques SSH et web
 - [x] Alertes en base SQLite, export JSON et CSV
 - [x] Suivi des logs en temps réel
-- [x] Application : analyse, liste et détail des alertes
-- [ ] Tableau de bord et surveillance en direct dans l'application
+- [x] Application de bureau avec tableau de bord et surveillance en direct
 - [ ] Version 1.0.0 avec un `.exe` Windows
 
 ## Licence
