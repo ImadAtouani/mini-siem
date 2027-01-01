@@ -8,3 +8,9 @@ dist/
 # De vrais logs contiennent des adresses IP et des noms d'utilisateurs : jamais dans le dépôt
 *.log
 *.log.*
+
+# Bases et exports d'alertes
+*.db
+*.db-*
+alertes*.csv
+alertes*.json

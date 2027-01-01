@@ -131,6 +131,16 @@ Un réglage absent garde sa valeur par défaut. Un réglage inconnu ou incorrect
 
 **Une attaque qui a abouti n'est jamais masquée** : une alerte critique reste affichée même si sa règle est désactivée. De même, une attaque qui atteint le seuil d'une autre règle, encore active, reste affichée : l'attaquant ne peut pas se cacher en donnant à son attaque la forme d'une règle désactivée. Le nombre d'alertes masquées et d'événements ignorés est toujours indiqué.
 
+### Garder les alertes
+
+```bash
+minisiem detect --db alertes.db /var/log/auth.log /var/log/nginx/access.log   # enregistrer
+minisiem alerts alertes.db --since 2027-01-01 --severity high                 # relire
+minisiem alerts alertes.db --export alertes.csv                               # exporter (.csv ou .json)
+```
+
+Les alertes sont enregistrées dans une base **SQLite**, **sans doublon** : analyser deux fois le même log ne les recopie pas. Une alerte connue est mise à jour si l'attaque continue ou s'aggrave, et jamais affaiblie : relancer l'analyse sur une partie des logs n'efface pas ce que la base savait.
+
 ### MITRE ATT&CK
 
 Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack.mitre.org), le catalogue commun des techniques d'attaque :
@@ -152,6 +162,7 @@ Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack
 | Option | Rôle |
 |---|---|
 | `--json` | écrit les événements (`parse`) ou les alertes (`detect`) en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
+| `--db alertes.db` | enregistre les alertes (`detect` seulement) |
 | `--rules regles.json` | réglages de la détection (`detect` seulement) |
 | `--year 2025` | année des dernières lignes, si le log n'en contient pas |
 | `--utc-offset=-05:00` | fuseau du serveur, si le log n'en contient pas |
@@ -185,6 +196,7 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - **Les injections sont cherchées dans un texte simplifié** : décodé jusqu'à cinq fois, en minuscules, sans commentaires SQL. `UnIoN/**/SeLeCt` et `%2575nion%20select` sont lus comme `union select`. Les motifs demandent une vraie syntaxe d'attaque : chercher « rock and roll » ou « d'or » ne déclenche rien.
 - **Une alerte ne recopie pas les secrets** : l'exemple ne montre que le paramètre qui contient l'attaque, pas les mots de passe ou les jetons des autres.
 - **Une ligne construite pour bloquer l'analyse ne marche pas** : les répétitions des motifs sont bornées, et des tests mesurent le temps passé sur des lignes hostiles.
+- **Un export CSV ne peut pas piéger un tableur** : un texte qui commence comme une formule (`=`, `+`, `@`...) est neutralisé, car il peut venir de l'attaquant.
 - **Les lignes piégées comptent aussi**, regroupées sous une adresse inconnue.
 - **L'attaquant ne peut pas saturer l'outil** : les échecs gardés par source, les noms de comptes retenus et les sources suivies sont limités.
 - Le texte venu des logs est affiché sans ses caractères de contrôle.
@@ -216,7 +228,8 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Détection des injections SQL, XSS et remontées de dossiers
 - [x] Règles configurables, gravité, MITRE ATT&CK
 - [x] Corrélation des attaques SSH et web
-- [ ] Alertes en base SQLite, export, suivi en temps réel
+- [x] Alertes en base SQLite, export JSON et CSV
+- [ ] Suivi des logs en temps réel
 - [ ] Application Windows avec tableau de bord
 - [ ] Version 1.0.0 avec un `.exe` Windows
 

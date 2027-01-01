@@ -42,6 +42,7 @@ class Incident:
     accounts: Counter[str] = field(default_factory=Counter)   # compte visé -> échecs
     compromised: list[str] = field(default_factory=list)      # comptes ouverts pendant l'attaque
     many_accounts: int = SPRAYING_ACCOUNTS                    # à partir d'ici, c'est du password spraying
+    opened: datetime | None = None                            # début à l'ouverture, ne change plus
     many_failures: int = 10                                   # à partir d'ici, c'est du brute-force
 
     @property
@@ -146,6 +147,7 @@ class LoginDetector:
                                        many_failures=self.failures)
             for attempt in recent:
                 source.incident.add(*attempt)
+            source.incident.opened = source.incident.first
             source.incident.compromised = [name for name, success in source.successes.items()
                                            if success >= time - self.window]
             recent.clear()

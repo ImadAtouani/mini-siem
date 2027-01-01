@@ -10,28 +10,21 @@ import sys
 from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
-from . import __version__, mitre
-from .correlation import MULTI_VECTOR, Campaign
-from .detect import ACCOUNT_ENUMERATION, BRUTE_FORCE, MAX_ACCOUNTS, PASSWORD_SPRAYING, Incident
-from .detect_web import NOT_FOUND, SENSITIVE, TOOL, WEB_INJECTION, WEB_SCAN, WebIncident
+from . import __version__
 from .display import safe
-from .engine import Alert, Engine
+from .engine import ORDER, Engine
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
-from .injection import SQLI, TRAVERSAL, XSS
+from .export import FORMATS, export
 from .reader import LogError, ReadStats, read_events
+from .report import describe, title
 from .rules import Rules, RulesError
 from .rules import load as load_rules
-from .tracker import CRITICAL, HIGH, MEDIUM
+from .store import Store, StoreError
 
 LABELS = {LOGIN_FAILED: "connexions refusées", LOGIN_SUCCESS: "connexions réussies",
           INVALID_USER: "comptes inexistants", REQUEST: "requêtes web"}
-RULES = {BRUTE_FORCE: "Brute-force SSH", PASSWORD_SPRAYING: "Password spraying SSH",
-         ACCOUNT_ENUMERATION: "Recherche de comptes SSH", WEB_SCAN: "Scan web",
-         WEB_INJECTION: "Attaque web", MULTI_VECTOR: "Attaque combinée SSH et web"}
-SIGNS = {NOT_FOUND: "pages absentes", SENSITIVE: "chemins sensibles", TOOL: "outil d'attaque",
-         SQLI: "injection SQL", XSS: "XSS", TRAVERSAL: "remontée de dossiers"}
-SEVERITIES = {MEDIUM: "MOYENNE", HIGH: "ÉLEVÉE", CRITICAL: "CRITIQUE"}
 TOP = 5
 
 
@@ -127,66 +120,55 @@ def cmd_detect(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(alert.to_dict()))
         else:
-            print_alert(alert)
+            print()
+            print(title(alert.severity, alert.rule, alert.incident.source))
+            for line in describe(alert):
+                print(f"  {line}")
     hidden = f", {engine.hidden} masquée(s) par les règles" if engine.hidden else ""
     print(f"\n{len(alerts)} alerte(s){hidden}", file=summary)
+    if args.db:
+        try:
+            with Store(args.db) as store:
+                new, updated = store.save(alerts)
+        except StoreError as exc:
+            print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
+            return 2
+        print(f"{safe(args.db)} : {new} nouvelle(s), {updated} mise(s) à jour", file=summary)
     return 2 if failed else 1 if alerts else 0
 
 
-def print_alert(alert: Alert) -> None:
-    incident = alert.incident
-    print(f"\n[{SEVERITIES[alert.severity]}] {RULES[alert.rule]} depuis "
-          f"{safe(incident.source) or 'une adresse inconnue (lignes piégées)'}")
-    print(f"  du {incident.first:%Y-%m-%d %H:%M:%S} au {incident.last:%Y-%m-%d %H:%M:%S} (UTC)")
-    if isinstance(incident, Campaign):
-        for part in incident.incidents:
-            print(f"  - {RULES[part.rule]}, à partir de {part.first:%H:%M:%S}")
-            print_details(part, "    ")
-        if incident.logins:
-            print("  connexion SSH réussie après le début de l'attaque web : "
-                  f"{account_names(incident.logins)}. Compte peut-être compromis, à vérifier.")
-    else:
-        print_details(incident, "  ")
-    names = ", ".join(f"{technique} {mitre.NAMES[technique]}" for technique in alert.techniques)
-    print(f"  MITRE ATT&CK : {names}")
+def cmd_alerts(args: argparse.Namespace) -> int:
+    try:
+        with Store(args.db, create=False) as store:
+            alerts = store.alerts(args.since, args.severity)
+        if args.export:
+            export(alerts, args.export)
+    except (StoreError, OSError) as exc:
+        print(f"Erreur : {safe(str(exc))}", file=sys.stderr)
+        return 2
+    if args.export:
+        print(f"{len(alerts)} alerte(s) exportée(s) vers {safe(args.export)}")
+        return 0
+    for alert in alerts:
+        print(f"{title(alert.severity, alert.rule, alert.source)}  (n° {alert.id})")
+        for line in alert.details.split("\n"):
+            print(f"  {safe(line)}")
+        print()
+    print(f"{len(alerts)} alerte(s)")
+    return 0
 
 
-def print_details(incident: Incident | WebIncident, indent: str) -> None:
-    lines = web_details(incident) if isinstance(incident, WebIncident) else login_details(incident)
-    for line in lines:
-        print(indent + line)
+def day(text: str) -> datetime:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise argparse.ArgumentTypeError("date attendue : AAAA-MM-JJ") from None
 
 
-def web_details(incident: WebIncident) -> Iterator[str]:
-    signs = ", ".join(f"{SIGNS[sign]} ({count})" for sign, count in incident.findings.most_common())
-    yield f"{incident.requests} requête(s) suspecte(s) : {signs}"
-    if incident.tools:
-        yield f"outil(s) : {safe(', '.join(incident.tools))}"
-    for sign, paths in incident.samples.items():
-        if sign != TOOL:
-            yield f"exemples, {SIGNS[sign]} : {safe('  '.join(paths))}"
-    if incident.exposed:
-        yield (f"fichier sensible donné par le serveur : {safe('  '.join(incident.exposed))}"
-               f"{f' et {incident.exposed_more} autre(s) réponse(s)' if incident.exposed_more else ''}. "
-               "À vérifier tout de suite.")
-
-
-def login_details(incident: Incident) -> Iterator[str]:
-    top = ", ".join(f"{account_name(user)} ({count})" for user, count in incident.accounts.most_common(TOP))
-    more = ", ..." if len(incident.accounts) > TOP else ""
-    least = "au moins " if len(incident.accounts) >= MAX_ACCOUNTS else ""
-    yield f"{incident.failures} échec(s) sur {least}{len(incident.accounts)} compte(s) : {top}{more}"
-    if incident.compromised:
-        yield (f"connexion réussie pendant l'attaque : {account_names(incident.compromised)}. "
-               "Compte peut-être compromis, à vérifier.")
-
-
-def account_names(users: list[str]) -> str:
-    return ", ".join(account_name(user) for user in users)
-
-
-def account_name(user: str) -> str:
-    return safe(user) or "(vide)"
+def export_path(text: str) -> str:
+    if Path(text).suffix.lower() not in FORMATS:
+        raise argparse.ArgumentTypeError("le nom du fichier doit finir par .json ou .csv")
+    return text
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -209,6 +191,16 @@ def build_parser() -> argparse.ArgumentParser:
                                   "--utc-offset=-05:00 (par défaut : celui de cette machine)")
     detect_command.add_argument("--rules", metavar="FICHIER",
                                 help="réglages de la détection, en JSON (modèle : minisiem rules)")
+    detect_command.add_argument("--db", metavar="BASE",
+                                help="enregistrer les alertes dans cette base SQLite, sans doublon")
+    alerts = commands.add_parser("alerts", help="relire ou exporter les alertes enregistrées")
+    alerts.add_argument("db", metavar="BASE", help="base créée par detect --db")
+    alerts.add_argument("--since", type=day, metavar="AAAA-MM-JJ",
+                        help="seulement les attaques encore actives à partir de ce jour (UTC)")
+    alerts.add_argument("--severity", choices=ORDER, help="gravité minimale")
+    alerts.add_argument("--export", type=export_path, metavar="FICHIER",
+                        help="écrire les alertes dans un fichier .json ou .csv")
+    alerts.set_defaults(run=cmd_alerts)
     rules = commands.add_parser("rules", help="afficher les réglages par défaut, à copier dans un fichier")
     rules.set_defaults(run=cmd_rules)
     parse.set_defaults(run=cmd_parse)

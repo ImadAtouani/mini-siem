@@ -26,6 +26,13 @@ class Alert:
     severity: str
     techniques: list[str]   # MITRE ATT&CK
 
+    @property
+    def keys(self) -> list[str]:
+        """Identité de chaque incident réuni dans l'alerte : la même si on analyse deux fois le même log."""
+        parts = self.incident.incidents if isinstance(self.incident, Campaign) else [self.incident]
+        return [f"{'web' if isinstance(part, WebIncident) else 'ssh'}|{part.source}|"
+                f"{(part.opened or part.first).isoformat()}" for part in parts]
+
     def to_dict(self) -> dict:
         return {**self.incident.to_dict(), "rule": self.rule, "severity": self.severity,
                 "techniques": self.techniques}

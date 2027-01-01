@@ -63,6 +63,7 @@ class WebIncident:
     tools: list[str] = field(default_factory=list)
     exposed: list[str] = field(default_factory=list)           # fichiers sensibles que le serveur a donnés
     exposed_more: int = 0                                      # réponses au-delà de MAX_EXPOSED fichiers
+    opened: datetime | None = None                             # début à l'ouverture, ne change plus
     limits: dict[str, int] = field(default_factory=dict)       # seuils d'un scan : signe -> requêtes
 
     @property
@@ -161,6 +162,7 @@ class WebDetector:
             source.incident = WebIncident(key, event.time, event.time, limits=self.limits)
             for old in recent:
                 source.incident.add(old)
+            source.incident.opened = source.incident.first
             recent.clear()
             self.incidents.append(source.incident)
 
