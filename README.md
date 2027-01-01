@@ -139,7 +139,19 @@ minisiem alerts alertes.db --since 2027-01-01 --severity high                 # 
 minisiem alerts alertes.db --export alertes.csv                               # exporter (.csv ou .json)
 ```
 
-Les alertes sont enregistrées dans une base **SQLite**, **sans doublon** : analyser deux fois le même log ne les recopie pas. Une alerte connue est mise à jour si l'attaque continue ou s'aggrave, et jamais affaiblie : relancer l'analyse sur une partie des logs n'efface pas ce que la base savait.
+Les alertes sont enregistrées dans une base **SQLite**, **sans doublon** : analyser deux fois le même log ne les recopie pas. Une alerte connue est mise à jour si l'attaque continue ou s'aggrave. Relancer l'analyse sur une partie des logs n'efface jamais ce que la base savait : si deux analyses se contredisent, les deux alertes sont gardées.
+
+### Surveiller en temps réel
+
+```bash
+minisiem watch --db alertes.db /var/log/auth.log /var/log/nginx/access.log
+```
+
+Chaque alerte s'affiche dès qu'elle s'ouvre, puis de nouveau seulement si elle apporte un fait nouveau : gravité, compte compromis, fichier exposé... `-i` règle le temps entre deux lectures (2 secondes), `--new-only` ignore ce que les logs contiennent déjà, et Ctrl+C arrête.
+
+- **La rotation des logs est suivie**, que le fichier soit renommé ou vidé sur place. Sous Linux et macOS, l'ancien fichier est encore lu un moment, car un serveur continue souvent d'y écrire.
+- **Une erreur n'arrête pas la surveillance** : si un log devient illisible ou si la base est occupée, l'erreur est affichée et l'opération est retentée au tour suivant.
+- **Le programme peut tourner des mois** : les attaques terminées depuis longtemps sont oubliées (elles restent dans la base).
 
 ### MITRE ATT&CK
 
@@ -161,9 +173,9 @@ Chaque alerte donne les techniques observées dans [MITRE ATT&CK](https://attack
 
 | Option | Rôle |
 |---|---|
-| `--json` | écrit les événements (`parse`) ou les alertes (`detect`) en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
-| `--db alertes.db` | enregistre les alertes (`detect` seulement) |
-| `--rules regles.json` | réglages de la détection (`detect` seulement) |
+| `--json` | écrit les événements (`parse`) ou les alertes (`detect`, `watch`) en JSON sur la sortie standard, et le résumé sur la sortie d'erreur |
+| `--db alertes.db` | enregistre les alertes (`detect` et `watch`) |
+| `--rules regles.json` | réglages de la détection (`detect` et `watch`) |
 | `--year 2025` | année des dernières lignes, si le log n'en contient pas |
 | `--utc-offset=-05:00` | fuseau du serveur, si le log n'en contient pas |
 
@@ -210,6 +222,8 @@ Les fichiers compressés avec gzip sont lus directement, quelle que soit leur ex
 - Plusieurs personnes derrière une même adresse (réseau d'entreprise) sont comptées ensemble. Un administrateur qui teste son propre site puis se connecte en SSH déclenche donc une alerte combinée : son adresse peut être ajoutée à `trusted`.
 - Un attaquant qui change d'adresse entre le web et SSH n'est pas relié.
 
+- Sous Windows, les lignes écrites entre la dernière lecture et le renommage d'un log sont perdues pour `watch` : garder le fichier ouvert empêcherait le serveur de le renommer.
+
 ## Tests
 
 ```bash
@@ -229,7 +243,7 @@ Les adresses des exemples et des tests viennent des plages réservées à la doc
 - [x] Règles configurables, gravité, MITRE ATT&CK
 - [x] Corrélation des attaques SSH et web
 - [x] Alertes en base SQLite, export JSON et CSV
-- [ ] Suivi des logs en temps réel
+- [x] Suivi des logs en temps réel
 - [ ] Application Windows avec tableau de bord
 - [ ] Version 1.0.0 avec un `.exe` Windows
 

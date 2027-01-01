@@ -1,4 +1,4 @@
-"""Ligne de commande : python -m minisiem parse|detect FICHIER [FICHIER...]"""
+"""Ligne de commande : python -m minisiem parse|detect|watch FICHIER [FICHIER...]"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import heapq
 import json
 import re
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
@@ -14,9 +15,10 @@ from pathlib import Path
 
 from . import __version__
 from .display import safe
-from .engine import ORDER, Engine
+from .engine import ORDER, Alert, Engine
 from .events import INVALID_USER, LOGIN_FAILED, LOGIN_SUCCESS, REQUEST, Event
 from .export import FORMATS, export
+from .follow import LogFollower, Monitor
 from .reader import LogError, ReadStats, read_events
 from .report import describe, title
 from .rules import Rules, RulesError
@@ -120,10 +122,7 @@ def cmd_detect(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(alert.to_dict()))
         else:
-            print()
-            print(title(alert.severity, alert.rule, alert.incident.source))
-            for line in describe(alert):
-                print(f"  {line}")
+            print_alert(alert)
     hidden = f", {engine.hidden} masquée(s) par les règles" if engine.hidden else ""
     print(f"\n{len(alerts)} alerte(s){hidden}", file=summary)
     if args.db:
@@ -135,6 +134,63 @@ def cmd_detect(args: argparse.Namespace) -> int:
             return 2
         print(f"{safe(args.db)} : {new} nouvelle(s), {updated} mise(s) à jour", file=summary)
     return 2 if failed else 1 if alerts else 0
+
+
+def print_alert(alert: Alert) -> None:
+    print()
+    print(title(alert.severity, alert.rule, alert.incident.source))
+    for line in describe(alert):
+        print(f"  {line}")
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    def on_alert(alert: Alert) -> None:
+        if args.json:
+            print(json.dumps(alert.to_dict()))
+        else:
+            print_alert(alert)
+        sys.stdout.flush()   # visible tout de suite, même à travers un tube
+
+    def on_error(message: str) -> None:
+        print(f"Erreur : {safe(message)}", file=sys.stderr, flush=True)
+
+    store = None
+    followers: list[LogFollower] = []
+    try:
+        engine = Engine(load_rules(args.rules) if args.rules else None)
+        for path in args.files:
+            followers.append(LogFollower(path, tz=args.utc_offset, new_only=args.new_only))
+        store = Store(args.db) if args.db else None
+        monitor = Monitor(followers, engine, on_alert, on_error, store)
+        print(f"Surveillance de {len(followers)} log(s), Ctrl+C pour arrêter", file=sys.stderr, flush=True)
+        rounds = 0
+        while True:
+            monitor.step()
+            rounds += 1
+            if rounds == args.count:
+                return 0
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print("\nSurveillance arrêtée.", file=sys.stderr)
+        return 0
+    except (RulesError, LogError, StoreError) as exc:
+        on_error(str(exc))
+        return 2
+    finally:
+        for follower in followers:
+            follower.close()
+        if store:
+            store.close()
+
+
+def seconds(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0
+    if not 0.1 <= value <= 3600:   # refuse aussi « nan »
+        raise argparse.ArgumentTypeError("nombre de secondes attendu, de 0.1 à 3600")
+    return value
 
 
 def cmd_alerts(args: argparse.Namespace) -> int:
@@ -179,20 +235,29 @@ def build_parser() -> argparse.ArgumentParser:
     detect_command = commands.add_parser(
         "detect", help="chercher des attaques",
         epilog="Code de sortie : 0 = aucune alerte, 1 = au moins une alerte, 2 = fichier illisible.")
-    for command in (parse, detect_command):
+    watch = commands.add_parser("watch", help="surveiller des logs en temps réel")
+    for command in (parse, detect_command, watch):
         command.add_argument("files", nargs="+", metavar="FICHIER")
         command.add_argument("--json", action="store_true",
                              help="écrire le résultat en JSON, un élément par ligne")
-        command.add_argument("--year", type=year, metavar="AAAA",
-                             help="année des dernières lignes, si le log n'en contient pas "
-                                  "(par défaut : déduite de la date du fichier)")
         command.add_argument("--utc-offset", type=utc_offset, metavar="±HH:MM",
                              help="fuseau du serveur, si le log n'en contient pas, par exemple "
                                   "--utc-offset=-05:00 (par défaut : celui de cette machine)")
-    detect_command.add_argument("--rules", metavar="FICHIER",
-                                help="réglages de la détection, en JSON (modèle : minisiem rules)")
-    detect_command.add_argument("--db", metavar="BASE",
-                                help="enregistrer les alertes dans cette base SQLite, sans doublon")
+    for command in (parse, detect_command):
+        command.add_argument("--year", type=year, metavar="AAAA",
+                             help="année des dernières lignes, si le log n'en contient pas "
+                                  "(par défaut : déduite de la date du fichier)")
+    for command in (detect_command, watch):
+        command.add_argument("--rules", metavar="FICHIER",
+                             help="réglages de la détection, en JSON (modèle : minisiem rules)")
+        command.add_argument("--db", metavar="BASE",
+                             help="enregistrer les alertes dans cette base SQLite, sans doublon")
+    watch.add_argument("-i", "--interval", type=seconds, default=2, metavar="SECONDES",
+                       help="temps entre deux lectures (défaut : 2)")
+    watch.add_argument("--new-only", action="store_true",
+                       help="ignorer ce que les logs contiennent déjà au démarrage")
+    watch.add_argument("--count", type=int, metavar="N", help="s'arrêter après N lectures")
+    watch.set_defaults(run=cmd_watch)
     alerts = commands.add_parser("alerts", help="relire ou exporter les alertes enregistrées")
     alerts.add_argument("db", metavar="BASE", help="base créée par detect --db")
     alerts.add_argument("--since", type=day, metavar="AAAA-MM-JJ",

@@ -48,18 +48,25 @@ def read_events(path: str | Path, stats: ReadStats | None = None, year: int | No
         reference = _reference(Path(path), year, tz)
         with _open(Path(path)) as file:
             for line in _lines(file, stats):
-                # Une ligne ne peut correspondre qu'à un seul format : SSH commence par une date,
-                # le web par une adresse. Pas besoin de demander le type du fichier.
-                event = parse_ssh(line, reference, tz) or parse_web(line)
+                event = parse_line(line, stats, reference, tz)
                 if event:
-                    stats.events += 1
-                    stats.unattributed += not event.ip
                     yield event
     except (EOFError, zlib.error, gzip.BadGzipFile) as exc:  # avant OSError, dont BadGzipFile hérite
         raise LogError(f"{path} : fichier compressé abîmé ou incomplet, lu jusqu'à la ligne "
                        f"{stats.lines}") from exc
     except OSError as exc:
         raise LogError(f"{path} : {exc.strerror or exc}") from exc
+
+
+def parse_line(raw: bytes, stats: ReadStats, reference: datetime, tz: tzinfo | None) -> Event | None:
+    """Événement d'une ligne. Une ligne ne peut correspondre qu'à un seul format : SSH commence par une
+    date, le web par une adresse. Pas besoin de demander le type du fichier."""
+    line = raw.rstrip(b"\r\n").decode("utf-8", "replace")
+    event = parse_ssh(line, reference, tz) or parse_web(line)
+    if event:
+        stats.events += 1
+        stats.unattributed += not event.ip
+    return event
 
 
 def _open(path: Path) -> BinaryIO:
@@ -77,7 +84,7 @@ def _reference(path: Path, year: int | None, tz: tzinfo | None) -> datetime:
     return end - timedelta(days=1)  # parse_ssh ajoute une journée de marge
 
 
-def _lines(file: BinaryIO, stats: ReadStats) -> Iterator[str]:
+def _lines(file: BinaryIO, stats: ReadStats) -> Iterator[bytes]:
     """Lignes séparées par « \\n » seulement : un autre caractère de fin de ligne glissé dans un nom
     d'utilisateur ne doit pas créer une fausse ligne."""
     while raw := file.readline(MAX_LINE):
@@ -87,4 +94,4 @@ def _lines(file: BinaryIO, stats: ReadStats) -> Iterator[str]:
             while (rest := file.readline(MAX_LINE)) and not rest.endswith(b"\n"):
                 pass
             continue
-        yield raw.rstrip(b"\r\n").decode("utf-8", "replace")
+        yield raw
