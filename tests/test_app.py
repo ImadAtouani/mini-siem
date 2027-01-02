@@ -1,17 +1,21 @@
 import csv
 import gc
 import json
+import sys
 import time
 import unittest
 from unittest import mock
 
 try:
     import tkinter as tk
-
-    tk.Tk().destroy()
-    HAS_DISPLAY = True
-except (ImportError, tk.TclError):
+except ImportError:   # paquet python3-tk absent
     HAS_DISPLAY = False
+else:
+    try:
+        tk.Tk().destroy()
+        HAS_DISPLAY = True
+    except tk.TclError:
+        HAS_DISPLAY = False
 
 from test_rules import ATTACKER
 from test_store import TempTestCase
@@ -37,7 +41,10 @@ class AppTestCase(TempTestCase):
         # par le ramasse-miettes depuis un thread d'analyse, ce que Tcl refuse (macOS).
         self.addCleanup(gc.collect)
         self.root = tk.Tk()
-        self.root.withdraw()
+        if sys.platform != "darwin":
+            # Sous macOS, update() ne se termine jamais quand une zone de texte change dans une fenêtre
+            # cachée, si une autre fenêtre a été fermée avant (bug de Tk) : elle reste donc visible.
+            self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.app = app.App(self.root)
 
@@ -214,12 +221,13 @@ class WatchTest(AppTestCase):
         self.app.set_db(str(self.path))
         self.watch(self.auth)
         self.wait(lambda: "5 ligne(s)" in self.app.status["text"])
+        self.root.focus_get = lambda: None   # comme si la fenêtre était en arrière-plan
         self.assertEqual((self.rows(), self.app.analyze_button["state"]), ([], "disabled"))
         with open(self.auth, "a", encoding="utf-8") as log:
             log.writelines(AUTH.splitlines(True)[5:])
         self.wait(self.rows)
         self.assertEqual(self.rows()[0][1], "Brute-force SSH")
-        self.wait(lambda: self.app.unseen_alerts == 1)   # fenêtre cachée
+        self.wait(lambda: self.app.unseen_alerts == 1)
         self.assertIn("(1)", self.root.title())
         self.app.clear_title()
         self.assertEqual(self.app.watch_button["text"], "Arrêter")
